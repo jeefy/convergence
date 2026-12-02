@@ -318,3 +318,21 @@ func TestOAuthBetaCEL(t *testing.T) {
 		t.Errorf("unexpected CEL: %s", got)
 	}
 }
+
+func TestParseImages(t *testing.T) {
+	got, err := ParseImages([]byte("images: [gpt-image-2.5-flare]\n"))
+	if err != nil || len(got) != 1 || got[0] != "gpt-image-2.5-flare" {
+		t.Fatalf("%v %v", err, got)
+	}
+	if _, err := ParseOverrides([]byte("images: [x]\n")); err != nil {
+		t.Errorf("images must not be read as a provider override: %v", err)
+	}
+	if got, err := ParseImages(nil); err != nil || got != nil {
+		t.Errorf("absent: %v %v", err, got)
+	}
+	for _, y := range []string{"images: [auto]\n", "images: [pinball-x]\n", "images: ['a b']\n"} {
+		if _, err := ParseImages([]byte(y)); err == nil {
+			t.Errorf("want error for %q", y)
+		}
+	}
+}

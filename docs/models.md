@@ -131,6 +131,14 @@ passthrough:
 
 `provider` is `copilot`, `openai`, `anthropic` or `ollama`. Names must not be `auto`, `pinball`, `light`, `standard`, `heavy` or start with `pinball-`. On a cluster install, `ollama` entries need a `base_url` and `copilot` entries need `--provider copilot`.
 
+**Image models.** With provider `copilot`, an `images:` list serves image generation models through agentgateway's native Copilot provider (it exchanges the GitHub token for a Copilot session token itself; copilot-api is not involved). Off by default; nothing is rendered without it.
+
+```yaml
+images: [gpt-image-2.5-flare]
+```
+
+Call `POST /v1/images/generations` (or `/v1/images/edits`) on the gateway with that model name. The gateway reads the same token as copilot-api (`GH_TOKEN` in `.env` locally, Secret `convergence-copilot` on a cluster), and the pod needs egress to `api.github.com` and `api.githubcopilot.com`. Edits must be JSON (`{"model", "prompt", "images": [{"image_url": "data:image/png;base64,..."}]}`): agentgateway rejects multipart edits with 400. Stand-In scrubs JSON prompts as for chat; multipart bodies would pass it unscanned, which is one more reason they are not served. Responses are large (several MB of `b64_json`) and take about 30 s.
+
 An entry may set `base_url` and `api_key_env` (the **name** of an env var, never the key) to use another endpoint such as Ollama Cloud. Entries with the same `(provider, base_url, api_key_env)` share one gateway provider; entries without them use the shared provider (local Ollama, `--ollama-url`).
 
 ```yaml

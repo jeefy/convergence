@@ -24,6 +24,7 @@ func ParseOverrides(data []byte) (Overrides, error) {
 	}
 	delete(raw, "pinball")     // handled by ParsePinball
 	delete(raw, "passthrough") // handled by ParsePassthrough
+	delete(raw, "images")      // handled by ParseImages
 	o := Overrides{}
 	for k, n := range raw {
 		var m map[string]string
@@ -82,6 +83,12 @@ func ForConfig(cfg *config.Config, dir string) (*Resolved, error) {
 	}
 	if res.Passthrough, err = ParsePassthrough(data); err != nil {
 		return nil, err
+	}
+	if res.Images, err = ParseImages(data); err != nil {
+		return nil, err
+	}
+	if len(res.Images) > 0 && cfg.Provider != config.ProviderCopilot {
+		return nil, fmt.Errorf("models.yaml: images needs provider copilot")
 	}
 	return res, res.ApplyPinball(pb)
 }
