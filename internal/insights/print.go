@@ -55,7 +55,15 @@ func PrintAssessment(w io.Writer, a *Assessment, coachAdvice string) error {
 		for _, t := range tiers {
 			fmt.Fprintf(&b, "  %-10s $%.4f\n", t+":", c.CostByTier[t])
 		}
-		fmt.Fprintf(&b, "  Same tokens on %s: $%.4f, savings: $%.4f\n\n", c.ReferenceModel, c.ReferenceCost, c.Savings)
+		fmt.Fprintf(&b, "  Same tokens on %s: $%.4f, savings: $%.4f\n", c.ReferenceModel, c.ReferenceCost, c.Savings)
+		if bs := c.Budget; bs != nil {
+			fmt.Fprintf(&b, "  Budget:      $%.2f used %.1f%%", bs.BudgetUSD, bs.UsedPct)
+			if bs.Crossed > 0 {
+				fmt.Fprintf(&b, " (crossed %d%%)", bs.Crossed)
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
 	}
 
 	// Models breakdown
