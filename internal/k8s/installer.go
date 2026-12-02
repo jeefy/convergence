@@ -157,6 +157,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	var override *models.Overrides
 	var pinball *models.Pinball
 	var passthrough []models.Passthrough
+	var imagesRaw []byte
 	if opts.ModelsFile != "" {
 		raw, err := os.ReadFile(opts.ModelsFile)
 		if err != nil {
@@ -167,6 +168,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 			return "", err
 		}
 		override = &o
+		imagesRaw = raw
 		if pinball, err = models.ParsePinball(raw); err != nil {
 			return "", err
 		}
@@ -179,6 +181,12 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	res.Passthrough = passthrough
+	if res.Images, err = models.ParseImages(imagesRaw); err != nil {
+		return "", err
+	}
+	if len(res.Images) > 0 && opts.Provider != "copilot" {
+		return "", fmt.Errorf("models.yaml: images needs --provider copilot")
+	}
 	for _, p := range passthrough {
 		if (p.Provider == models.UpstreamOllama && p.BaseURL == "") || (p.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
 			return "", fmt.Errorf("models.yaml: passthrough.%s: provider %s is not available on this cluster install", p.Name, p.Provider)

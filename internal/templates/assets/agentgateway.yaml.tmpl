@@ -141,6 +141,12 @@ llm:
         apiKey: "$ANTHROPIC_API_KEY"
 {{- end }}
 
+{{- if .Models.Images }}
+    # Image models: agentgateway's native Copilot provider exchanges GH_COPILOT_TOKEN itself.
+    - name: copilot-native
+      provider: copilot
+{{- end }}
+
 {{- range .Models.Endpoints }}
     - name: {{ .Endpoint }}
       provider: {{ if eq .Provider "openai" }}openAI{{ else }}{{ .Provider }}{{ end }}
@@ -241,6 +247,10 @@ llm:
 {{- if eq (providerRef .UpstreamProvider) "copilot-completions" }}{{ template "copilotSystem" }}{{ end }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- range .Models.Images }}
+    - name: {{ . }}
+      provider: {reference: copilot-native}
 {{- end }}
 {{- range .Models.Passthrough }}
     - name: {{ .Name }}

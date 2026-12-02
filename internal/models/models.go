@@ -63,6 +63,9 @@ type Resolved struct {
 	Fallback string
 	// Passthrough are fixed-name models without Pinball (models.yaml `passthrough:`).
 	Passthrough []Passthrough
+	// Images are image generation models served by agentgateway's native Copilot provider
+	// (models.yaml `images:`); needs provider copilot. Empty renders nothing.
+	Images []string
 }
 
 // Thresholds are pinball's score cutoffs (pinball 0.8.0 schema).
