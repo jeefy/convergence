@@ -32,7 +32,7 @@ jobs:
           pwsh -NoProfile -File tests/test_install.ps1
 
       - name: Install syft (SBOM)
-        uses: anchore/sbom-action/download-syft@v0.24.3
+        uses: anchore/sbom-action/download-syft@v0.24.4
 
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@v7.3.0
