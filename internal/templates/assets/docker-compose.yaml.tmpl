@@ -7,7 +7,7 @@ services:
     image: {{ .Images.AgentGateway }}
     command: ["-f", "/etc/agentgateway/agentgateway.yaml"]
     restart: unless-stopped
-{{- if or (eq .Config.Provider "direct") .Config.RequestLogDB .Models.KeyEnvs }}
+{{- if or (eq .Config.Provider "direct") .Config.RequestLogDB .Models.KeyEnvs .Models.Images }}
     environment:
 {{- if eq .Config.Provider "direct" }}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -18,6 +18,9 @@ services:
 {{- end }}
 {{- range .Models.KeyEnvs }}
       {{ . }}: ${{ "{" }}{{ . }}:-}
+{{- end }}
+{{- if .Models.Images }}
+      GH_COPILOT_TOKEN: ${GH_TOKEN:?GH_TOKEN missing from .env; run convergence login copilot}
 {{- end }}
 {{- end }}
     ports:

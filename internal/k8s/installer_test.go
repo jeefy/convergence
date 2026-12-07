@@ -927,3 +927,33 @@ func TestNormalizeReasoningEffortRendered(t *testing.T) {
 		t.Error("copilot messages transformation lost")
 	}
 }
+
+func TestModelsFileImages(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "m.yaml")
+	if err := os.WriteFile(f, []byte("images: [gpt-image-2.5-flare]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	off, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(off, "copilot-native") {
+		t.Error("images must be off by default")
+	}
+	out, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot", ModelsFile: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- name: copilot-native\n          provider: copilot",
+		"- name: gpt-image-2.5-flare\n          provider: {reference: copilot-native}",
+		"- name: GH_COPILOT_TOKEN\n              valueFrom:\n                secretKeyRef:\n                  name: convergence-copilot",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if _, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "direct", ModelsFile: f}); err == nil {
+		t.Error("want error for images on direct")
+	}
+}

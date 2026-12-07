@@ -173,6 +173,11 @@ stringData:
             baseUrl: http://copilot-api.{{ .Namespace }}.svc.cluster.local:4141/v1
             apiKey: dummy
 {{- end }}
+{{- if .R.Images }}
+        # Image models: native Copilot provider (agentgateway exchanges GH_COPILOT_TOKEN itself).
+        - name: copilot-native
+          provider: copilot
+{{- end }}
 {{- if .UseOpenAI }}
         - name: openai-direct
           provider: openAI
@@ -267,6 +272,10 @@ stringData:
 {{- if eq .Ref "copilot-completions" }}{{ template "copilotSystem" }}{{ end }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- range .R.Images }}
+        - name: {{ . }}
+          provider: {reference: copilot-native}
 {{- end }}
 {{- range .Passthrough }}
         - name: {{ .Name }}
@@ -376,7 +385,7 @@ spec:
           image: {{ .Images.AgentGateway }}
           # args (not command): command would replace the image ENTRYPOINT.
           args: ["--file", "/etc/agentgateway/config.yaml"]
-{{- if or .KeyEnvs .RequestLogEnabled }}
+{{- if or .KeyEnvs .RequestLogEnabled .R.Images }}
           env:
 {{- if .RequestLogEnabled }}
             - name: REQUEST_LOG_DB_URL
@@ -384,6 +393,14 @@ spec:
                 secretKeyRef:
                   name: pinball-optimizer-db
                   key: dsn
+{{- end }}
+{{- if .R.Images }}
+            # image models: agentgateway's native Copilot provider reads the same token as copilot-api.
+            - name: GH_COPILOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: convergence-copilot
+                  key: GH_COPILOT_TOKEN
 {{- end }}
 {{- if .KeyEnvs }}
           # passthrough api_key_env values come from a Secret you create; never rendered here.

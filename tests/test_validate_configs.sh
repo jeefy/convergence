@@ -86,6 +86,12 @@ CLAUDE_LF_TOKEN=lf CLAUDE_JEEFY_TOKEN=jeefy "$BIN" init --yes --engine "$ENGINE"
 grep -q 'anthropic-beta' "$HOME/.convergence/agentgateway.yaml" || fail "oauth passthrough not rendered"
 validate local/claude-oauth "$HOME/.convergence/agentgateway.yaml"
 cp "$HOME/.convergence/models.yaml" "$WORK/claude-models.yaml"
+# image models through the native Copilot provider
+printf 'images: [gpt-image-2.5-flare]\n' >"$HOME/.convergence/models.yaml"
+"$BIN" init --yes --engine "$ENGINE" --provider copilot --copilot-token "$FAKE_GH_TOKEN" >/dev/null
+grep -q 'copilot-native' "$HOME/.convergence/agentgateway.yaml" || fail "image model not rendered"
+validate local/images "$HOME/.convergence/agentgateway.yaml"
+cp "$HOME/.convergence/models.yaml" "$WORK/images-models.yaml"
 export HOME="$ORIG_HOME"
 
 # Kubernetes: extract the agentgateway config from the rendered Secret
@@ -111,5 +117,6 @@ k8s_variant fail-open --provider direct --openai-key sk-test --fail-open
 k8s_variant otel --provider direct --openai-key sk-test --otel-endpoint collector:4317
 k8s_variant system-prompt --provider direct --openai-key sk-test --system-prompt --system-prompt-file "$WORK/extra-prompt.txt"
 k8s_variant claude-oauth --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/claude-models.yaml"
+k8s_variant images --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/images-models.yaml"
 
 echo "==> all configs validated"

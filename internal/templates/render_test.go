@@ -814,3 +814,41 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 		t.Error("copilot messages transformation lost")
 	}
 }
+
+func TestImagesRendered(t *testing.T) {
+	dir, _ := render(t, func(c *config.Config) { c.Provider = config.ProviderCopilot })
+	cfg := config.DefaultConfig()
+	cfg.Provider = config.ProviderCopilot
+	if err := RenderAssets(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	ag, _ := os.ReadFile(filepath.Join(dir, "agentgateway.yaml"))
+	dc, _ := os.ReadFile(filepath.Join(dir, "docker-compose.yaml"))
+	if strings.Contains(string(ag), "copilot-native") || strings.Contains(string(dc), "GH_COPILOT_TOKEN") {
+		t.Error("images must be off by default")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models.yaml"), []byte("images: [gpt-image-2.5-flare]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderAssets(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	ag, _ = os.ReadFile(filepath.Join(dir, "agentgateway.yaml"))
+	dc, _ = os.ReadFile(filepath.Join(dir, "docker-compose.yaml"))
+	for _, want := range []string{
+		"- name: copilot-native\n      provider: copilot",
+		"- name: gpt-image-2.5-flare\n      provider: {reference: copilot-native}",
+	} {
+		if !strings.Contains(string(ag), want) {
+			t.Errorf("agentgateway.yaml missing %q", want)
+		}
+	}
+	if !strings.Contains(string(dc), "GH_COPILOT_TOKEN: ${GH_TOKEN:?") {
+		t.Error("compose agentgateway lacks GH_COPILOT_TOKEN")
+	}
+	// images on a non-copilot provider is an error
+	cfg.Provider = config.ProviderOllama
+	if err := RenderAssets(cfg, dir); err == nil {
+		t.Error("want error for images without provider copilot")
+	}
+}
