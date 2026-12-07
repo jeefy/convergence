@@ -209,19 +209,24 @@ var clients = []client{
 			return filepath.Join(d, "opencode.json")
 		},
 		ops: func(o Options, root string) []setOp {
+			shared, _ := splitClaudeAccounts(o.Passthrough)
+			ms := map[string]any{
+				"auto":     map[string]any{"name": "Convergence Auto"},
+				"pinball":  map[string]any{"name": "Convergence Pinball"},
+				"light":    map[string]any{"name": "Convergence Light"},
+				"standard": map[string]any{"name": "Convergence Standard"},
+				"heavy":    map[string]any{"name": "Convergence Heavy"},
+			}
+			for _, p := range shared {
+				ms[p.Name] = map[string]any{"name": p.Name + " (passthrough)"}
+			}
 			ops := []setOp{
 				{path: []string{"$schema"}, val: "https://opencode.ai/config.json", onlyIfMissing: true},
 				{path: []string{"provider", Key}, val: map[string]any{
 					"npm":     "@ai-sdk/openai-compatible",
 					"name":    "Convergence",
 					"options": map[string]any{"baseURL": root + "/v1", "apiKey": Key},
-					"models": map[string]any{
-						"auto":     map[string]any{"name": "Convergence Auto"},
-						"pinball":  map[string]any{"name": "Convergence Pinball"},
-						"light":    map[string]any{"name": "Convergence Light"},
-						"standard": map[string]any{"name": "Convergence Standard"},
-						"heavy":    map[string]any{"name": "Convergence Heavy"},
-					},
+					"models":  ms,
 				}},
 			}
 			if o.SetDefault {
@@ -237,16 +242,21 @@ var clients = []client{
 		format: JSON,
 		path:   func(h string) string { return filepath.Join(h, ".openclaw", "openclaw.json") },
 		ops: func(o Options, root string) []setOp {
+			shared, _ := splitClaudeAccounts(o.Passthrough)
+			ms := []any{
+				map[string]any{"id": "auto", "name": "Convergence Auto"},
+				map[string]any{"id": "light", "name": "Convergence Light"},
+				map[string]any{"id": "standard", "name": "Convergence Standard"},
+				map[string]any{"id": "heavy", "name": "Convergence Heavy"},
+			}
+			for _, p := range shared {
+				ms = append(ms, map[string]any{"id": p.Name, "name": p.Name + " (passthrough)"})
+			}
 			ops := []setOp{{path: []string{"models", "providers", Key}, val: map[string]any{
 				"baseUrl": root + "/v1",
 				"apiKey":  Key,
 				"api":     "openai-completions",
-				"models": []any{
-					map[string]any{"id": "auto", "name": "Convergence Auto"},
-					map[string]any{"id": "light", "name": "Convergence Light"},
-					map[string]any{"id": "standard", "name": "Convergence Standard"},
-					map[string]any{"id": "heavy", "name": "Convergence Heavy"},
-				},
+				"models":  ms,
 			}}}
 			if o.SetDefault {
 				ops = append(ops, setOp{path: []string{"agents", "defaults", "model", "primary"}, val: Key + "/auto"})
@@ -308,17 +318,22 @@ var clients = []client{
 		format: YAML,
 		path:   func(h string) string { return filepath.Join(HermesHome(h), "config.yaml") },
 		ops: func(o Options, root string) []setOp {
+			shared, _ := splitClaudeAccounts(o.Passthrough)
+			ms := map[string]any{
+				"auto":     map[string]any{},
+				"pinball":  map[string]any{},
+				"light":    map[string]any{},
+				"standard": map[string]any{},
+				"heavy":    map[string]any{},
+			}
+			for _, p := range shared {
+				ms[p.Name] = map[string]any{}
+			}
 			ops := []setOp{{path: []string{"providers", Key}, val: map[string]any{
 				"name":     "Convergence",
 				"base_url": root + "/v1",
 				"api_key":  Key,
-				"models": map[string]any{
-					"auto":     map[string]any{},
-					"pinball":  map[string]any{},
-					"light":    map[string]any{},
-					"standard": map[string]any{},
-					"heavy":    map[string]any{},
-				},
+				"models":   ms,
 			}}}
 			if o.SetDefault {
 				// model.base_url is set too: a stale one from another provider would win.
@@ -429,9 +444,17 @@ var clients = []client{
 				paseoModel("light", "Convergence Light", false),
 				paseoModel("heavy", "Convergence Heavy", false),
 			}
+			opencode := []any{
+				paseoModel(Key+"/auto", "Convergence Auto", true),
+				paseoModel(Key+"/pinball", "Convergence Pinball", false),
+				paseoModel(Key+"/light", "Convergence Light", false),
+				paseoModel(Key+"/standard", "Convergence Standard", false),
+				paseoModel(Key+"/heavy", "Convergence Heavy", false),
+			}
 			for _, p := range shared {
 				claude = append(claude, paseoModel(p.Name, p.Name+" (passthrough)", false))
 				copilot = append(copilot, paseoModel(p.Name, p.Name+" (passthrough)", false))
+				opencode = append(opencode, paseoModel(Key+"/"+p.Name, p.Name+" (passthrough)", false))
 			}
 			ops := []setOp{
 				{path: []string{"agents", "providers", PaseoClaude}, val: map[string]any{
@@ -495,13 +518,7 @@ var clients = []client{
 				setOp{path: []string{"agents", "providers", PaseoOpenCode}, val: map[string]any{
 					"extends": "opencode",
 					"label":   "Convergence (OpenCode)",
-					"models": []any{
-						paseoModel(Key+"/auto", "Convergence Auto", true),
-						paseoModel(Key+"/pinball", "Convergence Pinball", false),
-						paseoModel(Key+"/light", "Convergence Light", false),
-						paseoModel(Key+"/standard", "Convergence Standard", false),
-						paseoModel(Key+"/heavy", "Convergence Heavy", false),
-					},
+					"models":  opencode,
 				}},
 			)
 		},
@@ -522,20 +539,25 @@ var clients = []client{
 			}
 			return canonical
 		},
-		ops: func(_ Options, root string) []setOp {
+		ops: func(o Options, root string) []setOp {
+			shared, _ := splitClaudeAccounts(o.Passthrough)
+			ms := []any{
+				map[string]any{"id": "auto", "name": "Convergence Auto", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
+				map[string]any{"id": "pinball", "name": "Convergence Pinball", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
+				map[string]any{"id": "light", "name": "Convergence Light", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
+				map[string]any{"id": "standard", "name": "Convergence Standard", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
+				map[string]any{"id": "heavy", "name": "Convergence Heavy", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
+			}
+			for _, p := range shared {
+				ms = append(ms, map[string]any{"id": p.Name, "name": p.Name + " (passthrough)", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}})
+			}
 			return []setOp{{
 				path: []string{"providers", Key},
 				val: map[string]any{
 					"baseUrl": root + "/v1",
 					"apiKey":  Key,
 					"api":     "openai-completions",
-					"models": []any{
-						map[string]any{"id": "auto", "name": "Convergence Auto", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
-						map[string]any{"id": "pinball", "name": "Convergence Pinball", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
-						map[string]any{"id": "light", "name": "Convergence Light", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
-						map[string]any{"id": "standard", "name": "Convergence Standard", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
-						map[string]any{"id": "heavy", "name": "Convergence Heavy", "contextWindow": 128000, "maxTokens": 16384, "reasoning": false, "input": []string{"text"}},
-					},
+					"models":  ms,
 				},
 			}}
 		},

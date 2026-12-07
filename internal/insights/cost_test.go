@@ -64,6 +64,9 @@ func TestComputeCostUnknownReference(t *testing.T) {
 	if _, err := ComputeCost(nil, "nope"); err == nil {
 		t.Fatal("expected error for unknown reference model")
 	}
+	if _, err := ComputeCost(nil, "gemini-4-neon"); err != nil {
+		t.Fatalf("gemini-4-neon missing from DefaultPrices: %v", err)
+	}
 }
 
 func TestCostPrintAndJSONGolden(t *testing.T) {

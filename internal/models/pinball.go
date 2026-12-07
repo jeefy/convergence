@@ -8,12 +8,15 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeefy/convergence/internal/config"
 )
 
 // Pinball is the optional `pinball:` block of models.yaml: overrides for
 // pinball's thresholds and scoring (pinball 0.8.0 schema). Unset keys keep
 // pinball's own defaults.
 type Pinball struct {
+	Models     PoolEntries `yaml:"models"`
 	Thresholds struct {
 		Standard *int `yaml:"standard"`
 		Heavy    *int `yaml:"heavy"`
@@ -28,6 +31,67 @@ type Pinball struct {
 	Sticky *Sticky `yaml:"sticky"`
 	// WrappedUserMessages marks user messages that are mostly client scaffolding.
 	WrappedUserMessages []WrappedUserMessage `yaml:"wrapped_user_messages"`
+}
+
+type PoolEntry struct {
+	Name         string
+	Tier         Tier
+	Provider     string
+	Model        string
+	PromptTokens int
+	Primary      bool
+}
+
+type PoolEntries []PoolEntry
+
+type poolEntryYAML struct {
+	Tier         string `yaml:"tier"`
+	Provider     string `yaml:"provider"`
+	Model        string `yaml:"model"`
+	PromptTokens *int   `yaml:"prompt_tokens"`
+	Primary      bool   `yaml:"primary"`
+}
+
+func (pe *PoolEntries) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("models must be a mapping")
+	}
+	seen := map[string]bool{}
+	out := make([]PoolEntry, 0, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		name := value.Content[i].Value
+		if seen[name] {
+			return fmt.Errorf("models.%s: duplicate entry", name)
+		}
+		seen[name] = true
+		b, err := yaml.Marshal(value.Content[i+1])
+		if err != nil {
+			return err
+		}
+		var e poolEntryYAML
+		dec := yaml.NewDecoder(strings.NewReader(string(b)))
+		dec.KnownFields(true)
+		if err := dec.Decode(&e); err != nil {
+			return fmt.Errorf("models.%s: %w", name, err)
+		}
+		tokens := 0
+		if e.PromptTokens != nil {
+			if *e.PromptTokens <= 0 {
+				return fmt.Errorf("models.%s: prompt_tokens must be greater than 0", name)
+			}
+			tokens = *e.PromptTokens
+		}
+		out = append(out, PoolEntry{
+			Name:         name,
+			Tier:         Tier(strings.TrimSpace(e.Tier)),
+			Provider:     strings.TrimSpace(e.Provider),
+			Model:        strings.TrimSpace(e.Model),
+			PromptTokens: tokens,
+			Primary:      e.Primary,
+		})
+	}
+	*pe = out
+	return nil
 }
 
 // Sticky mirrors pinball's `sticky` block.
@@ -143,11 +207,91 @@ func (r *Resolved) ApplyPinball(p *Pinball) error {
 			return fmt.Errorf("models.yaml: pinball.wrapped_user_messages[%d].prefix must not be empty", i)
 		}
 	}
+	extra, err := r.resolveExtraModels(p.Models)
+	if err != nil {
+		return err
+	}
+	primarySet := map[Tier]string{}
+	for i, m := range extra {
+		r.Models = append(r.Models, m)
+		if p.Models[i].Primary {
+			if prev, dup := primarySet[m.Tier]; dup {
+				return fmt.Errorf("models.yaml: pinball.models.%s: tier %s already has primary model %s", m.PinballName, m.Tier, prev)
+			}
+			primarySet[m.Tier] = m.PinballName
+			r.Tiers[m.Tier] = append([]string{m.PinballName}, r.Tiers[m.Tier]...)
+			if m.Tier == TierStandard {
+				r.Fallback = m.PinballName
+			}
+		} else {
+			r.Tiers[m.Tier] = append(r.Tiers[m.Tier], m.PinballName)
+		}
+	}
 	r.Sticky, r.Wrapped = p.Sticky, p.WrappedUserMessages
 	r.Scoring = p.Scoring
 	r.HeavyKeywords, r.LightKeywords = p.HeavyKeywords, p.LightKeywords
 	r.NormalizeReasoningEffort = p.NormalizeReasoningEffort
 	return nil
+}
+
+func (r *Resolved) resolveExtraModels(entries []PoolEntry) ([]Model, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	existing := map[string]bool{}
+	for _, m := range r.Models {
+		existing[m.PinballName] = true
+	}
+	out := make([]Model, 0, len(entries))
+	for _, e := range entries {
+		if !modelName.MatchString(e.Name) {
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: name may only contain letters, digits and . _ : / -", e.Name)
+		}
+		if reserved[e.Name] || strings.HasPrefix(e.Name, "pinball-") {
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: collides with a pinball model name", e.Name)
+		}
+		if existing[e.Name] {
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: already in the default pool", e.Name)
+		}
+		switch e.Tier {
+		case TierLight, TierStandard, TierHeavy:
+		default:
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: unknown tier %q (want light, standard or heavy)", e.Name, e.Tier)
+		}
+		fam := e.Provider
+		if fam == "" {
+			switch r.Provider {
+			case config.ProviderCopilot:
+				fam = UpstreamCopilot
+			case config.ProviderOllama:
+				fam = UpstreamOllama
+			default:
+				fam = UpstreamAnthropic
+			}
+		}
+		switch fam {
+		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama:
+		default:
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: unknown provider %q (want copilot, openai, anthropic or ollama)", e.Name, fam)
+		}
+		up := e.Model
+		if up == "" {
+			up = e.Name
+		}
+		tokens := e.PromptTokens
+		if tokens == 0 {
+			switch {
+			case fam == UpstreamOllama:
+				tokens = ollamaPromptTokens
+			case e.Tier == TierLight:
+				tokens = 100000
+			default:
+				tokens = 200000
+			}
+		}
+		out = append(out, Model{PinballName: e.Name, Tier: e.Tier, UpstreamProvider: fam, UpstreamModel: up, PromptTokens: tokens})
+	}
+	return out, nil
 }
 
 // ScoringLines renders the scoring overrides as sorted "key: value" lines

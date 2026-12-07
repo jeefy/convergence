@@ -63,13 +63,24 @@ local_variant request-log-db --provider ollama --ollama-url http://host.docker.i
 # passthrough models (models.yaml) on top of a copilot render
 export HOME="$WORK/home-passthrough"; mkdir -p "$HOME/.convergence"
 cat >"$HOME/.convergence/models.yaml" <<'Y'
+pinball:
+  models:
+    gemini-4-neon: {tier: heavy, provider: copilot, model: gemini-4-neon}
 passthrough:
   fable: {provider: copilot, model: claude-fable-5}
   glm: {provider: ollama, model: glm-5.2}
 Y
+cat >"$WORK/pinball-models.yaml" <<'Y'
+pinball:
+  models:
+    gemini-4-neon: {tier: heavy, provider: copilot, model: gemini-4-neon}
+passthrough:
+  gemini-4-neon: {provider: copilot, model: gemini-4-neon}
+Y
 "$BIN" init --yes --engine "$ENGINE" --provider copilot --copilot-token "$FAKE_GH_TOKEN" \
   --ollama-url http://host.docker.internal:11434 >/dev/null
 grep -q 'name: fable' "$HOME/.convergence/agentgateway.yaml" || fail "passthrough model not rendered"
+grep -q 'name: pinball-gemini-4-neon' "$HOME/.convergence/agentgateway.yaml" || fail "pinball.models entry not rendered"
 validate local/passthrough "$HOME/.convergence/agentgateway.yaml"
 # the same passthrough models with the system prompt transformation on them
 "$BIN" init --yes --engine "$ENGINE" --provider copilot --copilot-token "$FAKE_GH_TOKEN" \
@@ -118,5 +129,6 @@ k8s_variant otel --provider direct --openai-key sk-test --otel-endpoint collecto
 k8s_variant system-prompt --provider direct --openai-key sk-test --system-prompt --system-prompt-file "$WORK/extra-prompt.txt"
 k8s_variant claude-oauth --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/claude-models.yaml"
 k8s_variant images --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/images-models.yaml"
+k8s_variant pinball-models --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/pinball-models.yaml" --request-log-postgres
 
 echo "==> all configs validated"
