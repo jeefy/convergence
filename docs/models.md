@@ -158,3 +158,22 @@ passthrough:
 ```
 
 `auth: oauth` requires `provider: anthropic` and `api_key_env`. If you set `base_url`, include `/v1` (agentgateway appends `/messages`). Passthrough names may contain only letters, digits and `. _ : / -`. Omit `auth` to use a plain Anthropic API key from `api_key_env` (`x-api-key`). Run Claude Code with `ANTHROPIC_MODEL=claude-lf-sonnet`. Whether Anthropic permits subscription tokens through a gateway is governed by their terms; check them first.
+
+### Using a Claude Code subscription (passthrough)
+
+A Claude Code subscription logs in with OAuth and cannot be used as an `anthropic` API key. To put one behind Convergence, run a small shim that exposes `claude -p` as an OpenAI-compatible endpoint ([`docs/examples/claude-shim/`](examples/claude-shim/)) and point a passthrough model at it with the `ollama` provider, which accepts any OpenAI-compatible `base_url`:
+
+```yaml
+passthrough:
+  claude-sub-sonnet: {provider: ollama, model: claude-sub-sonnet, base_url: 'http://<host-reachable-from-cluster>:11500/v1'}
+```
+
+Requests go client -> gateway (Stand-In scrubs them) -> shim -> `claude -p`, so secrets are replaced before the prompt reaches the subscription. The shim also serves `claude-sub-opus` and `claude-sub-haiku`.
+
+Limits:
+
+- Text only: tool definitions are ignored and no tool calls come back.
+- Pinball does not route to it; clients select it by name.
+- The endpoint has no authentication. Bind it only to an address the gateway can reach (for example the cluster bridge), never a public interface.
+- Subscription limits and Anthropic's terms of use are your responsibility.
+

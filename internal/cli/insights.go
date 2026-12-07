@@ -19,6 +19,7 @@ var (
 	insightsDBDSN      string
 	insightsGatewayURL string
 	insightsRefModel   string
+	insightsBudgetUSD  float64
 )
 
 var insightsCmd = &cobra.Command{
@@ -73,6 +74,7 @@ or cluster install --request-log-postgres / --request-log-db), or pass --db-dsn.
 		if assessment.Cost, err = insights.ComputeCost(records, ref); err != nil {
 			return err
 		}
+		assessment.Cost.Budget = insights.NewBudgetStatus(assessment.Cost.TotalCost, insightsBudgetUSD)
 
 		var coachAdvice string
 		if insightsCoach {
@@ -104,6 +106,9 @@ func parseSince(s string) (time.Duration, error) {
 		return 7 * 24 * time.Hour, nil
 	case "30d":
 		return 30 * 24 * time.Hour, nil
+	case "month":
+		now := time.Now()
+		return now.Sub(time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())), nil
 	default:
 		// Also accept standard Go durations like 12h, 48h
 		d, err := time.ParseDuration(s)
@@ -115,7 +120,8 @@ func parseSince(s string) (time.Duration, error) {
 }
 
 func init() {
-	insightsCmd.Flags().StringVar(&insightsSince, "since", "7d", "Time window to analyze (1d, 7d, 30d)")
+	insightsCmd.Flags().StringVar(&insightsSince, "since", "7d", "Time window to analyze (1d, 7d, 30d, month = since the 1st of this month)")
+	insightsCmd.Flags().Float64Var(&insightsBudgetUSD, "budget-usd", 0, "Report spend against this budget in the window (50/75/90/100% marks; informational, never blocks)")
 	insightsCmd.Flags().BoolVar(&insightsCoach, "coach", false, "Generate AI-assisted coaching advice via the Convergence gateway")
 	insightsCmd.Flags().BoolVar(&insightsJSON, "json", false, "Output insights in JSON format")
 	insightsCmd.Flags().StringVar(&insightsDBDSN, "db-dsn", "", "Postgres DSN of the request-log database (falls back to config request_log_db)")
