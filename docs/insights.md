@@ -6,6 +6,7 @@
 
 - request counts, input and output tokens, average latency, per-model breakdown and tier distribution;
 - estimated cost in total and per tier, and the estimated saving versus pricing the same tokens on one reference model (`--reference-model`, default the heavy-tier model). Prices come from Pinball's optimizer catalog, not from invoices; rows without a price are excluded and counted ("N of M rows priced");
+- with `--budget-usd N`, the spend in the window as a share of `N` and the highest of the 50/75/90/100% marks reached (informational: nothing is blocked or rerouted). `--since month` covers the current calendar month, so a daily job can alert on the exit text or the `cost.budget` JSON field;
 - patterns worth a look: large prompts with tiny completions, heavy-tier picks for simple requests, rapid duplicate retries, high error rates;
 - with `--coach`, recommendations generated from those patterns through the gateway itself (`POST /v1/chat/completions`, model `auto`).
 

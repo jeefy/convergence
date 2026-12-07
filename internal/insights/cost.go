@@ -38,6 +38,32 @@ type CostSummary struct {
 	ReferenceModel string             `json:"reference_model"`
 	ReferenceCost  float64            `json:"reference_cost"`
 	Savings        float64            `json:"savings"`
+	// Budget is set only with --budget-usd; it is informational and never blocks anything.
+	Budget *BudgetStatus `json:"budget,omitempty"`
+}
+
+// BudgetThresholds are the spend shares (percent of the budget) that get reported.
+var BudgetThresholds = []int{50, 75, 90, 100}
+
+// BudgetStatus compares spend with a budget over the same window.
+type BudgetStatus struct {
+	BudgetUSD float64 `json:"budget_usd"`
+	UsedPct   float64 `json:"used_pct"`
+	Crossed   int     `json:"crossed_pct"` // highest threshold reached, 0 = none
+}
+
+// NewBudgetStatus returns nil for a non-positive budget.
+func NewBudgetStatus(spent, budget float64) *BudgetStatus {
+	if budget <= 0 {
+		return nil
+	}
+	b := &BudgetStatus{BudgetUSD: budget, UsedPct: spent / budget * 100}
+	for _, t := range BudgetThresholds {
+		if b.UsedPct >= float64(t) {
+			b.Crossed = t
+		}
+	}
+	return b
 }
 
 // ComputeCost sums the logged cost and estimates what the same tokens would

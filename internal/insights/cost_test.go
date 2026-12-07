@@ -97,3 +97,19 @@ func TestCostPrintAndJSONGolden(t *testing.T) {
 		t.Errorf("json cost block differs:\n%s", b.String())
 	}
 }
+
+func TestNewBudgetStatusThresholds(t *testing.T) {
+	cases := []struct {
+		spent   float64
+		crossed int
+	}{{10, 0}, {50, 50}, {80, 75}, {95, 90}, {120, 100}}
+	for _, c := range cases {
+		b := NewBudgetStatus(c.spent, 100)
+		if b.Crossed != c.crossed {
+			t.Errorf("spent %v: crossed %d, want %d", c.spent, b.Crossed, c.crossed)
+		}
+	}
+	if NewBudgetStatus(5, 0) != nil {
+		t.Error("a zero budget must give no status")
+	}
+}

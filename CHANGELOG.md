@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `insights --budget-usd N` reports the window's spend against a budget with the highest 50/75/90/100% mark reached (text and `cost.budget` in `--json`); informational, nothing is blocked. `--since month` covers the current calendar month. Covered by unit tests.
 - Documentation: "Using a Claude Code subscription (passthrough)" in `docs/models.md` and an example OpenAI-compatible shim for `claude -p` in `docs/examples/claude-shim/`; no code or behavior change.
 - `config paseo` also adds `convergence-copilot` (Copilot CLI through the gateway) and one `convergence-claude-<account>` provider per Claude subscription account (`auth: oauth` passthrough), whose model slots stay on that account. Subscription models are no longer listed on `convergence-claude`. The `config claude-code` note now says it routes all Claude Code runs through the gateway.
 - `models.yaml` `pinball.wrapped_user_messages` and `pinball.sticky: {sessions, ttl_seconds}` are rendered into Pinball's config (compose and Kubernetes) and validated; unset renders nothing, so defaults are unchanged. `wrapped_user_messages` works with Pinball `0.8.0`; `sticky` needs a newer Pinball image (`0.8.0` rejects the key). `wrapped_user_messages` is covered by `tests/test_e2e_local.sh`.
