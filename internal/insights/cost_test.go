@@ -64,8 +64,17 @@ func TestComputeCostUnknownReference(t *testing.T) {
 	if _, err := ComputeCost(nil, "nope"); err == nil {
 		t.Fatal("expected error for unknown reference model")
 	}
-	if _, err := ComputeCost(nil, "gemini-4-neon"); err != nil {
-		t.Fatalf("gemini-4-neon missing from DefaultPrices: %v", err)
+	for _, model := range []string{
+		"gemini-4-neon",
+		"claude-fable-5.2",
+		"claude-fable-5-2",
+		"claude-haiku-5-5",
+		"claude-sonnet-5-5",
+		"claude-opus-5-5",
+	} {
+		if _, err := ComputeCost(nil, model); err != nil {
+			t.Fatalf("%s missing from DefaultPrices: %v", model, err)
+		}
 	}
 }
 
