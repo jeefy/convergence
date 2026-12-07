@@ -187,6 +187,11 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err := res.ApplyPinball(pinball); err != nil {
 		return "", err
 	}
+	for _, m := range res.Models {
+		if m.UpstreamProvider == models.UpstreamOllama || (m.UpstreamProvider == models.UpstreamCopilot && opts.Provider != "copilot") {
+			return "", fmt.Errorf("models.yaml: pinball model %s: provider %s is not available on this cluster install", m.PinballName, m.UpstreamProvider)
+		}
+	}
 	data := newTemplateData(opts, res)
 	if opts.StandinPatternsFile != "" {
 		raw, err := os.ReadFile(opts.StandinPatternsFile)

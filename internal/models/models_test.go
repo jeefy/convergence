@@ -318,3 +318,105 @@ func TestOAuthBetaCEL(t *testing.T) {
 		t.Errorf("unexpected CEL: %s", got)
 	}
 }
+
+func TestPinballExtraPoolModels(t *testing.T) {
+	y := "pinball:\n  models:\n    gemini-4-neon: {tier: heavy}\n    kimi-k3: {tier: heavy, provider: copilot, model: kimi-k3, prompt_tokens: 917504}\n    local-mini: {tier: light, provider: ollama, model: qwen2.5:7b}\n"
+	p, err := ParsePinball([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Resolve(config.ProviderCopilot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplyPinball(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.TierList("heavy"); got != "claude-opus-5.5, gemini-4-neon, kimi-k3" {
+		t.Errorf("heavy tier = %q", got)
+	}
+	if got := r.TierList("light"); got != "claude-haiku-5.5, local-mini" {
+		t.Errorf("light tier = %q", got)
+	}
+	if !r.UsesFamily(UpstreamOllama) {
+		t.Error("UsesFamily must include extra pool providers")
+	}
+	if len(r.Models) != 6 || r.Models[3].PromptTokens != 200000 || r.Models[4].PromptTokens != 917504 || r.Models[5].PromptTokens != ollamaPromptTokens {
+		t.Errorf("unexpected resolved models: %+v", r.Models)
+	}
+	// primary: true places the entry first in its tier and updates standard fallback.
+	py := "pinball:\n  models:\n    gemini-4-neon: {tier: heavy, primary: true}\n    sonnet-alt: {tier: standard, primary: true}\n"
+	pp, err := ParsePinball([]byte(py))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := Resolve(config.ProviderCopilot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pr.ApplyPinball(pp); err != nil {
+		t.Fatal(err)
+	}
+	if got := pr.TierList("heavy"); got != "gemini-4-neon, claude-opus-5.5" {
+		t.Errorf("primary heavy tier = %q", got)
+	}
+	if got := pr.TierModel("heavy"); got != "gemini-4-neon" {
+		t.Errorf("primary heavy TierModel = %q", got)
+	}
+	if got := pr.Fallback; got != "sonnet-alt" {
+		t.Errorf("primary standard Fallback = %q", got)
+	}
+	for name, bad := range map[string]string{
+		"non-map":       "pinball:\n  models: [a]\n",
+		"unknown field": "pinball:\n  models:\n    m: {tier: heavy, bogus: 1}\n",
+		"bad tokens":    "pinball:\n  models:\n    m: {tier: heavy, prompt_tokens: 0}\n",
+		"bad tier":      "pinball:\n  models:\n    m: {tier: ultra}\n",
+		"bad provider":  "pinball:\n  models:\n    m: {tier: heavy, provider: gemini}\n",
+		"reserved":      "pinball:\n  models:\n    auto: {tier: heavy}\n",
+		"pinball-pfx":   "pinball:\n  models:\n    pinball-x: {tier: heavy}\n",
+		"duplicate":     "pinball:\n  models:\n    claude-opus-5.5: {tier: heavy}\n",
+		"unsafe name":   "pinball:\n  models:\n    \"a b\": {tier: heavy}\n",
+		"two primaries": "pinball:\n  models:\n    a: {tier: heavy, primary: true}\n    b: {tier: heavy, primary: true}\n",
+	} {
+		pb, err := ParsePinball([]byte(bad))
+		if err != nil {
+			continue
+		}
+		res, _ := Resolve(config.ProviderCopilot, nil)
+		if res.ApplyPinball(pb) == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestModelCatalog(t *testing.T) {
+	r, err := Resolve(config.ProviderCopilot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ParsePinball([]byte("pinball:\n  models:\n    gemini-4-neon: {tier: heavy, provider: copilot, model: gemini-4-neon, primary: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ApplyPinball(p); err != nil {
+		t.Fatal(err)
+	}
+	r.Passthrough = []Passthrough{
+		{Name: "claude-jeefy-fable-5-2", Provider: UpstreamAnthropic, Model: "claude-fable-5-2"},
+		{Name: "local-gemma", Provider: UpstreamOllama, Model: "gemma4:26b"},
+		{Name: "unknown-model", Provider: UpstreamCopilot, Model: "mystery-1"},
+	}
+	cat := r.ModelCatalog()
+	if len(cat) != 3 {
+		t.Fatalf("got %d providers (%+v), want 3 (anthropic, copilot, ollama)", len(cat), cat)
+	}
+	if cat[0].Provider != "anthropic" || len(cat[0].Models) != 1 || cat[0].Models[0].Model != "claude-fable-5-2" {
+		t.Errorf("unexpected anthropic catalog: %+v", cat[0])
+	}
+	if cat[1].Provider != "copilot" || len(cat[1].Models) != 4 {
+		t.Errorf("unexpected copilot catalog: %+v", cat[1])
+	}
+	if cat[2].Provider != "ollama" || len(cat[2].Models) != 1 || cat[2].Models[0].Rate.RatesYAML() != `{input: "0", output: "0"}` {
+		t.Errorf("unexpected ollama catalog: %+v", cat[2])
+	}
+}

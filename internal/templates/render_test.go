@@ -621,7 +621,7 @@ func TestCopilotSystemTextNormalised(t *testing.T) {
 		if m.Provider.Reference != "copilot-completions" {
 			t.Fatalf("copilot render has model %s on %s", m.Name, m.Provider.Reference)
 		}
-		for _, want := range []string{`m.role in ["system", "developer"]`, `{"role": "system", "content":`, `.join("\n\n")`, "m.content != null"} {
+		for _, want := range []string{`m.role in ["system", "developer"]`, `m.role == "developer" || type(m.content) != string`, `has(m.copilot_cache_control)`, `{"role": "system", "content":`, `.join("\n\n")`, "m.content != null"} {
 			if !strings.Contains(expr, want) {
 				t.Errorf("model %s: finalTransformation lacks %q: %q", m.Name, want, expr)
 			}

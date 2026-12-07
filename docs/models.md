@@ -74,6 +74,16 @@ ollama:
 
 Only `copilot`, `direct` and `ollama` are valid provider keys, and only the three pinball model names above are valid; anything else is an error. For Ollama you can instead set tiers at init with `--ollama-model-light`, `--ollama-model-standard` and `--ollama-model-heavy`; `models.yaml` wins over those flags.
 
+**Extra tier candidates (`pinball.models`).** To add additional models to a Pinball tier (for within-tier fallback, `pinball-optimize` replay, or promoting a model ahead of the default), list them under `pinball.models` in preference order:
+
+```yaml
+pinball:
+  models:
+    gemini-4-neon: {tier: heavy, provider: copilot, model: gemini-4-neon, prompt_tokens: 200000, primary: true}
+```
+
+`tier` (`light`, `standard` or `heavy`) is required. `provider` defaults to the stack's provider (`copilot`, `ollama` or `anthropic` for `direct`), `model` defaults to the entry's key, and `prompt_tokens` defaults to `100000` (`light`), `200000` (`standard`/`heavy`) or `32000` (`ollama`). By default, extra entries are appended after the tier's default model; set `primary: true` (at most one per tier) to place the model first in its tier, make the `light`/`standard`/`heavy` virtual model point to it, and (for `standard`) update the fallback target when Pinball is unreachable. Each entry renders a `pinball-<name>` internal model, an `auto`/`pinball` conditional target and, when the request log is enabled, an `opt-<name>` twin.
+
 **Pinball thresholds and scoring.** An optional top-level `pinball:` block overrides Pinball's score cutoffs and per-signal points (unset keys keep Pinball's defaults; unknown keys are an error). Example: Pinball adds `+1` for requests with tools, which with `thresholds.standard: 1` puts every tool-using agent request in `standard`. To let short agent turns reach `light`:
 
 ```yaml
