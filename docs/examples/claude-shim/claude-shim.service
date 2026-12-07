@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenAI-compatible shim for claude -p
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/claude-shim/server.py
+# Bind to an address the cluster can reach, never a public one (the endpoint has no auth).
+Environment=SHIM_HOST=10.42.0.1
+Environment=SHIM_PORT=11500
+# The directory containing the logged-in `claude` binary.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
