@@ -13,7 +13,7 @@ import (
 )
 
 // Pinball is the optional `pinball:` block of models.yaml: overrides for
-// pinball's thresholds and scoring (pinball 0.8.0 schema). Unset keys keep
+// pinball's thresholds and scoring (pinball 0.9.0 schema). Unset keys keep
 // pinball's own defaults.
 type Pinball struct {
 	Models     PoolEntries `yaml:"models"`
@@ -27,7 +27,7 @@ type Pinball struct {
 	LightKeywords *[]string `yaml:"light_keywords"`
 	// NormalizeReasoningEffort: see Resolved.NormalizeReasoningEffort.
 	NormalizeReasoningEffort bool `yaml:"normalize_reasoning_effort"`
-	// Sticky keeps a conversation on its tier and model (pinball newer than 0.8.0).
+	// Sticky keeps a conversation on its tier and model (pinball 0.9.0+).
 	Sticky *Sticky `yaml:"sticky"`
 	// WrappedUserMessages marks user messages that are mostly client scaffolding.
 	WrappedUserMessages []WrappedUserMessage `yaml:"wrapped_user_messages"`

@@ -53,11 +53,11 @@ type Resolved struct {
 	// `pinball.light_keywords`; nil renders pinball's defaults, empty turns the signal off.
 	HeavyKeywords, LightKeywords *[]string
 	// Sticky and Wrapped come from models.yaml `pinball.sticky` / `pinball.wrapped_user_messages`;
-	// unset renders nothing. Sticky needs a Pinball image newer than 0.8.0.
+	// unset renders nothing.
 	Sticky  *Sticky
 	Wrapped []WrappedUserMessage
 	// NormalizeReasoningEffort (models.yaml `pinball.normalize_reasoning_effort`) makes the gateway
-	// send Pinball's per-model reasoning_effort upstream. Needs a Pinball image newer than 0.8.0.
+	// send Pinball's per-model reasoning_effort upstream (pinball 0.9.0+).
 	NormalizeReasoningEffort bool
 	// Fallback is the PinballName used when pinball is unreachable.
 	Fallback string
@@ -68,7 +68,7 @@ type Resolved struct {
 	Images []string
 }
 
-// Thresholds are pinball's score cutoffs (pinball 0.8.0 schema).
+// Thresholds are pinball's score cutoffs (pinball 0.9.0 schema).
 type Thresholds struct{ Standard, Heavy int }
 
 // Overrides represents models.yaml configuration.
