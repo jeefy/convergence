@@ -138,6 +138,7 @@ run_suite() {
     mkdir -p "$cfgdir"
     cat >"$cfgdir/models.yaml" <<MODELS
 passthrough:
+  e2e-shared: {provider: ollama, model: stub}
   claude-e2e-a: {provider: anthropic, model: claude-sonnet-4-5, base_url: "http://host.docker.internal:$sport/v1", api_key_env: CLAUDE_E2E_A_TOKEN, auth: oauth}
   claude-e2e-b: {provider: anthropic, model: claude-sonnet-4-5, base_url: "http://host.docker.internal:$sport/v1", api_key_env: CLAUDE_E2E_B_TOKEN, auth: oauth}
 MODELS
@@ -360,6 +361,7 @@ assert [m["role"] for m in r["messages"]] == ["user"] and r["messages"][0]["cont
   if grep -q 'CLAUDE_E2E_A_TOKEN' "$TEST_HOME/.convergence/models.yaml" 2>/dev/null; then
     grep -q '"convergence-claude-e2e-a"' "$pc" || fail "paseo config lacks the per-account provider convergence-claude-e2e-a"
     grep -q '"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-e2e-a"' "$pc" || fail "account provider sonnet slot not on its own model"
+    grep -q '"id": "convergence/e2e-shared"' "$pc" || fail "paseo convergence-opencode lacks shared passthrough model"
   fi
   grep -q "\"COPILOT_PROVIDER_BASE_URL\": \"http://localhost:$GW/v1\"" "$pc" || fail "paseo copilot provider not pointed at the gateway /v1"
   grep -q "\"ANTHROPIC_BASE_URL\": \"http://localhost:$GW\"" "$pc" || fail "paseo claude provider not pointed at the gateway root"
@@ -368,6 +370,11 @@ assert [m["role"] for m in r["messages"]] == ["user"] and r["messages"][0]["cont
   "$BIN" config list | grep -q 'paseo .*convergence=true' || fail "config list does not show paseo as configured"
   "$BIN" config paseo restore >/dev/null
   [ ! -e "$pc" ] || fail "config paseo restore left a file it created"
+  if grep -q 'e2e-shared' "$TEST_HOME/.convergence/models.yaml" 2>/dev/null; then
+    "$BIN" config opencode >/dev/null
+    grep -q '"e2e-shared"' "$TEST_HOME/.config/opencode/opencode.json" || fail "opencode config lacks shared passthrough model"
+    "$BIN" config opencode restore >/dev/null
+  fi
 
   echo "==> config omp: provider in \$PI_CODING_AGENT_DIR/models.yml, other providers kept, served models, restore"
   local om="$PI_CODING_AGENT_DIR/models.yml" omp_models
@@ -434,11 +441,17 @@ assert [m["role"] for m in r["messages"]] == ["user"] and r["messages"][0]["cont
   wait_for "stand-in after restart" 30 curl -sf "http://127.0.0.1:$STANDIN/metrics"
 
   echo "==> models.yaml pinball keywords and context scoring reach Pinball"
-  printf 'pinball:\n  heavy_keywords: [ursache]\n  light_keywords: []\n  scoring: {large_context_tokens: 60000}\n  wrapped_user_messages: [{prefix: "<skill>"}]\n' \
+  printf 'pinball:\n  models:\n    extra-heavy: {tier: heavy, provider: ollama, model: stub, prompt_tokens: 200000}\n  heavy_keywords: [ursache]\n  light_keywords: []\n  scoring: {large_context_tokens: 60000}\n  wrapped_user_messages: [{prefix: "<skill>"}]\n' \
     >"$cfgdir/models.yaml"
   "$BIN" restart
   wait_for "pinball after models.yaml" 30 curl -sf "http://127.0.0.1:$PINBALL/metrics"
   grep -q 'large_context_tokens: 60000' "$cfgdir/pinball.yaml" || fail "scoring.large_context_tokens not rendered"
+  grep -q 'heavy: \[claude-opus-5.5, extra-heavy\]' "$cfgdir/pinball.yaml" || fail "pinball.models not rendered in heavy tier"
+  grep -q 'name: pinball-extra-heavy' "$cfgdir/agentgateway.yaml" || fail "pinball-extra-heavy route not rendered"
+  python3 -c 'import json; print(json.dumps({"model":"auto","messages":[{"role":"user","content":"Ursache " + "a"*110000}]}))' \
+    | curl -sf -D "$TEST_HOME/hdrs.txt" -m 30 "http://127.0.0.1:$GW/v1/chat/completions" -H 'Content-Type: application/json' -d @- >/dev/null \
+    || fail "auto request to extra-heavy failed"
+  grep -qi '^x-pinball-model: extra-heavy' "$TEST_HOME/hdrs.txt" || fail "pinball did not route overflow prompt to extra-heavy: $(cat "$TEST_HOME/hdrs.txt")"
   pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
     -d '{"model":"auto","messages":[{"role":"user","content":"Was ist die Ursache? Please investigate"}]}')"
   echo "$pr" | grep -q '"reason":"kw:ursache"' || fail "models.yaml heavy_keywords did not replace the defaults: $pr"

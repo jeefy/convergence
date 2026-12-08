@@ -528,6 +528,31 @@ func TestModelsFilePassthroughEndpoint(t *testing.T) {
 	if _, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot", ModelsFile: g}); err == nil {
 		t.Error("want error for ollama without base_url")
 	}
+	pm := filepath.Join(t.TempDir(), "pm.yaml")
+	_ = os.WriteFile(pm, []byte("pinball:\n  models:\n    gemini-4-neon: {tier: heavy, provider: copilot, model: gemini-4-neon, primary: true}\n"), 0o600)
+	out, err = RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot", ModelsFile: pm, RequestLogPostgres: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"heavy: [gemini-4-neon, claude-opus-5.5]",
+		"- {model: pinball-gemini-4-neon}",
+		"gemini-4-neon: {prompt_tokens: 200000}",
+		"- name: pinball-gemini-4-neon",
+		"- name: opt-gemini-4-neon",
+		`when: 'default(extauthz.model, "") == "gemini-4-neon"', model: pinball-gemini-4-neon`,
+		`modelCatalog:`,
+		`"gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30"}}`,
+		`"claude-haiku-5.5": {rates: {input: "1.00", output: "5.00", cacheRead: "0.10", cacheWrite: "1.25"}}`,
+		`has(m.copilot_cache_control)`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if _, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "direct", ModelsFile: pm, AnthropicKey: "k"}); err == nil {
+		t.Error("copilot pinball.models entry must fail when cluster provider is direct")
+	}
 }
 
 func TestModelsFileTwoClaudeAccounts(t *testing.T) {

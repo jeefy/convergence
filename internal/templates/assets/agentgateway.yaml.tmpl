@@ -17,6 +17,18 @@ config:
     database:
       url: "$REQUEST_LOG_DB_URL"
 {{- end }}
+{{- with .Models.ModelCatalog }}
+  modelCatalog:
+    - inline:
+        providers:
+{{- range . }}
+          {{ .Provider }}:
+            models:
+{{- range .Models }}
+              "{{ .Model }}": {rates: {{ .Rate.RatesYAML }}}
+{{- end }}
+{{- end }}
+{{- end }}
 
 # accessLog.add lets pinball-optimize find routed requests (attributes_json->>'pinball.tier').
 frontendPolicies:
@@ -211,7 +223,7 @@ llm:
 {{- define "copilotSystem" }}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m)
+          llmRequest.messages.map(m, m.role in ["system", "developer"] && has(m.content) && m.content != null && (m.role == "developer" || type(m.content) != string) ? (has(m.copilot_cache_control) ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": m.copilot_cache_control} : {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}) : m)
 {{- end }}
 
   # system_prompt in config.yaml: a CEL request transformation on the served

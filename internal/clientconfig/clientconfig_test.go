@@ -329,15 +329,10 @@ func TestPaseoHomeModeAndPassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := read(t, p)
-	for _, w := range []string{`"id": "glm-5.2"`, `"ANTHROPIC_BASE_URL": "http://localhost:3000"`, `"isDefault": true`} {
+	for _, w := range []string{`"id": "glm-5.2"`, `"id": "convergence/glm-5.2"`, `"ANTHROPIC_BASE_URL": "http://localhost:3000"`, `"isDefault": true`} {
 		if !strings.Contains(got, w) {
 			t.Errorf("missing %q in:\n%s", w, got)
 		}
-	}
-	// The passthrough model is offered for Claude Code only: OpenCode knows
-	// just the models `config opencode` wrote.
-	if strings.Contains(got, `"convergence/glm-5.2"`) {
-		t.Error("passthrough model listed for the opencode provider")
 	}
 	if runtime.GOOS != "windows" {
 		st, err := os.Stat(p)
@@ -426,6 +421,28 @@ func TestPaseoAccountID(t *testing.T) {
 	for in, want := range map[string]string{"CLAUDE_JEEFY_TOKEN": "jeefy", "ANTHROPIC_WORK_KEY": "work", "MY_ACCT": "my-acct", "CLAUDE_TOKEN": "token"} {
 		if got := paseoAccountID(in); got != want {
 			t.Errorf("%s: %q want %q", in, got, want)
+		}
+	}
+}
+
+func TestSharedPassthroughAcrossClientWriters(t *testing.T) {
+	testhome.Set(t, t.TempDir())
+	pt := []models.Passthrough{
+		{Name: "gemini-4-neon", Provider: models.UpstreamCopilot, Model: "gemini-4-neon"},
+		{Name: "claude-jeefy-opus-5-5", Provider: models.UpstreamAnthropic, Model: "claude-opus-5-5", KeyEnv: "CLAUDE_JEEFY_TOKEN", Auth: models.AuthOAuth},
+	}
+	o := Options{GatewayURL: gw, Passthrough: pt}
+	for _, name := range []string{"opencode", "hermes", "openclaw", "omp", "paseo"} {
+		res, err := Configure(name, o)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := read(t, res.Path)
+		if !strings.Contains(got, "gemini-4-neon") {
+			t.Errorf("%s missing shared passthrough model:\n%s", name, got)
+		}
+		if name != "paseo" && strings.Contains(got, "claude-jeefy-opus-5-5") {
+			t.Errorf("%s unexpectedly listed oauth subscription model:\n%s", name, got)
 		}
 	}
 }
