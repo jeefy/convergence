@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
 ### Added
 
 - `models.yaml` `images: [<model>, ...]` (provider `copilot`, off by default; compose and Kubernetes): serves image generation models such as `gpt-image-2.5-flare` on `/v1/images/generations` and `/v1/images/edits` through agentgateway's native `provider: copilot`, which exchanges the GitHub token for a Copilot session token itself (no copilot-api hop). The gateway gets `GH_COPILOT_TOKEN` from the existing Copilot token (`.env` `GH_TOKEN` locally, Secret `convergence-copilot` on a cluster). JSON `images[].image_url` edits work; multipart edits are rejected by agentgateway (400). Stand-In scrubs JSON prompts as for chat. Works with the pinned agentgateway `v1.6.0`.
@@ -11,11 +13,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Documentation: "Using a Claude Code subscription (passthrough)" in `docs/models.md` and an example OpenAI-compatible shim for `claude -p` in `docs/examples/claude-shim/`; no code or behavior change.
 - `models.yaml` `pinball.models`: adds extra candidate models (`{tier, provider, model, prompt_tokens, primary}`) to a tier in `pinball.yaml` (appended by default; `primary: true` places the model first and updates the tier's virtual model and `standard` fallback) and renders their `pinball-<id>` internal routes and `opt-<id>` optimizer twins (compose and Kubernetes). Added `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `claude-fable-5.2`/`5-2`/`5-1`, and hyphenated Anthropic IDs to the `insights` reference price table.
 - Rendered `agentgateway` configs (compose and Kubernetes) now include an inline `config.modelCatalog` for configured models missing from agentgateway v1.6.0's built-in catalog (such as Claude 5.x, Gemini 4.x and local Ollama models), so cost metrics and request logs record estimated costs instead of `Missing`.
-- Fixed the Copilot `finalTransformation` on `messages` (compose and Kubernetes) to leave plain-string `system` messages untouched and preserve `copilot_cache_control` when rewriting `developer` or multipart system messages, preventing prompt-cache breakpoints from being stripped.
 - `config opencode`, `config openclaw`, `config hermes`, `config omp` and Paseo's `convergence-opencode` provider now also list non-subscription `passthrough:` models from `models.yaml`.
 - `config paseo` also adds `convergence-copilot` (Copilot CLI through the gateway) and one `convergence-claude-<account>` provider per Claude subscription account (`auth: oauth` passthrough), whose model slots stay on that account. Subscription models are no longer listed on `convergence-claude`. The `config claude-code` note now says it routes all Claude Code runs through the gateway.
-- `models.yaml` `pinball.wrapped_user_messages` and `pinball.sticky: {sessions, ttl_seconds}` are rendered into Pinball's config (compose and Kubernetes) and validated; unset renders nothing, so defaults are unchanged. `wrapped_user_messages` works with Pinball `0.8.0`; `sticky` needs a newer Pinball image (`0.8.0` rejects the key). `wrapped_user_messages` is covered by `tests/test_e2e_local.sh`.
-- `models.yaml` `pinball.normalize_reasoning_effort: true` (off by default; compose and Kubernetes): the gateway copies the normalized `reasoning_effort` from Pinball's `/check` reply into the ext_authz metadata and every `pinball-*` model applies it with a `finalTransformation`, merged with the Copilot `messages` transformation. Needs a Pinball image newer than `0.8.0`; `0.8.0` answers no `reasoning_effort`, which would drop the client's effort.
+- `models.yaml` `pinball.wrapped_user_messages` and `pinball.sticky: {sessions, ttl_seconds}` are rendered into Pinball's config (compose and Kubernetes) and validated; unset renders nothing, so defaults are unchanged. Supported by the pinned Pinball `0.9.0` image. `wrapped_user_messages` is covered by `tests/test_e2e_local.sh`.
+- `models.yaml` `pinball.normalize_reasoning_effort: true` (off by default; compose and Kubernetes): the gateway copies the normalized `reasoning_effort` from Pinball's `/check` reply into the ext_authz metadata and every `pinball-*` model applies it with a `finalTransformation`, merged with the Copilot `messages` transformation. Supported by the pinned Pinball `0.9.0` image.
 - `models.yaml` passthrough `auth: oauth` (provider `anthropic`, needs `api_key_env`): sends the key as `Authorization: Bearer` and appends `oauth-2025-04-20` to the client's `anthropic-beta` header (Claude Code's own betas are kept), so several Claude subscription accounts can be served side by side, one model name per account (local and cluster). Covered by unit tests, `tests/test_validate_configs.sh` and `tests/test_e2e_local.sh` (two accounts against the stub: per-account token, merged betas, client key not forwarded); not run against the live Anthropic API. Passthrough names are now limited to letters, digits and `. _ : / -`.
 - `--discover-models` on `init` (provider `copilot` or `ollama`) and `cluster install` (provider `copilot`), off by default: Pinball builds its pool from the upstream `/v1/models` (copilot-api or Ollama) and infers tiers, falling back to its cache and then the rendered pool. The gateway routes `auto` to Pinball's pick, passes any other model id through (`*`) and, with the optimizer on, serves `opt-*` as one route so `/v1/models` lists no duplicates. Provider `direct` is refused before any file is written or manifest applied. Covered by `tests/test_e2e_local.sh` (Ollama against the stub) and `tests/test_e2e_cluster.sh` (refusal).
 - Tracing spans (compose and Kubernetes) carry `pinball.est_tokens` next to `pinball.score`, so a trace shows how large Pinball judged the prompt to be.
@@ -24,8 +25,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Bump pinned Stand-In image to `0.6.5` (`ghcr.io/jeefy/stand-in:0.6.5@sha256:882275f9ca7e725768a5061e5bd5ffbabb6dbbff890e0dec1d85821858f8966c`): tightens the Luhn payment-card rule (`a47`) to major network IIN prefixes and standard groupings to eliminate false positives on `ls -la` columns, dates, Go pseudo-versions and numeric runs (stand-in#30).
+- Bump pinned Pinball image to `0.9.0` (`ghcr.io/jeefy/pinball:0.9.0@sha256:bb34681df67585e10c7278d7a9b6691ce505ca4eac704385e69125427520c1b1`): adds opt-in session stickiness (`sticky`), per-model `reasoning_effort` normalization, repeat detection, German keywords and trailing `*` wildcards, skips optimizer runs when every tier has one model, and syncs `DEFAULT_PRICES` with Gemini 4 and Claude 5.x models (pinball#20-#28).
 - `config <client> --gateway-url` now also reads the local `models.yaml` passthrough names (previously only without the flag), so `config paseo` lists them for a remote gateway. Keep the local file matching the gateway.
 - Documentation: `README.md` is now a short index; details moved to `docs/` pages (installation, quickstart, models, clients, cli, operations, insights, skills, system-prompt, security). Corrected the Continue config path (`~/.continue/config.yaml`), the `config` default gateway URL (`http://localhost:<port>`), the `doctor` check list, `oh-my-opencode` behavior (does not edit `omo.jsonc`) and missing flags in the CLI reference; removed a non-existent `logs/` directory from the file list.
+
+### Fixed
+
+- Fixed the Copilot `finalTransformation` on `messages` (compose and Kubernetes) to leave plain-string `system` messages untouched and preserve `copilot_cache_control` when rewriting `developer` or multipart system messages, preventing prompt-cache breakpoints from being stripped.
 
 ## [0.6.0] - 2026-11-19
 
@@ -277,7 +284,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - The gateway has no authentication of its own: any local process can use your keys via `127.0.0.1:3000`, and in Kubernetes any pod the NetworkPolicy allows can.
 - Fail-closed means a Stand-In outage rejects requests.
 
-[Unreleased]: https://github.com/jeefy/convergence/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jeefy/convergence/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jeefy/convergence/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jeefy/convergence/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeefy/convergence/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/jeefy/convergence/compare/v0.4.2...v0.4.3

@@ -112,8 +112,8 @@ Services are `ClusterIP`. Reach the gateway with `kubectl port-forward svc/agent
 | Component | Image |
 |---|---|
 | agentgateway | `cr.agentgateway.dev/agentgateway:v1.6.0@sha256:482921556876a503ad3675b29223b1897b63a316983e46797ff99ebf83a2a6a2` |
-| Stand-In | `ghcr.io/jeefy/stand-in:0.6.4@sha256:11abda87cd135cf60e1c028ee1e35ccab9999cc206cdd8cc2971148bffa5e6c7` |
-| Pinball | `ghcr.io/jeefy/pinball:0.8.0@sha256:62550d3a0df6119168adee301d268b4a368d000f456c91109471b9fda53a28c4` |
+| Stand-In | `ghcr.io/jeefy/stand-in:0.6.5@sha256:882275f9ca7e725768a5061e5bd5ffbabb6dbbff890e0dec1d85821858f8966c` |
+| Pinball | `ghcr.io/jeefy/pinball:0.9.0@sha256:bb34681df67585e10c7278d7a9b6691ce505ca4eac704385e69125427520c1b1` |
 | copilot-api | `ghcr.io/ericc-ch/copilot-api:v0.7.0@sha256:acf4f91931b78b7a4366e72447cfd170a3f3cf6388b9189b098c7236510fbb29` |
 | openshell | `ghcr.io/nvidia/openshell/gateway:latest` (not pinned) |
 | SkillSpector | built locally by `skills build` as `localhost/convergence-skillspector:v2.13.4` from commit `54824463814a0be01360792523ec7245a69190fc` |
