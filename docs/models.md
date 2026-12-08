@@ -10,7 +10,9 @@
 
 Cluster mode supports `copilot` and `direct`.
 
-Copilot is reached through its chat completions API. For requests to Copilot models the gateway sends system text as plain-text `system` messages: Copilot ignored, for Claude models, system text sent as a list of content parts (how Anthropic `system` blocks are converted) and the `developer` role (how Responses API `instructions` are converted). Several system blocks are joined with a blank line.
+Copilot is reached through its chat completions API. For requests to Copilot models the gateway normalizes the leading `system` or `developer` message into one plain-text `system` message (Copilot ignored, for Claude models, system text sent as a list of content parts and the `developer` role) with `copilot_cache_control` preserved or defaulted to `{"type": "ephemeral"}` so OpenAI-format clients get prefix caching. Any subsequent mid-conversation `system` or `developer` messages are demoted to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate the conversation prompt cache.
+
+Light-tier Pinball models (`light` and `auto` requests scored into `light`) clamp output and reasoning tokens at the gateway: OpenAI/Copilot/Ollama routes cap `max_tokens` and `max_completion_tokens` at `4096` and cap any client-supplied `reasoning_effort` to `low` (when `normalize_reasoning_effort: true`, Pinball's word takes precedence); Anthropic direct routes cap `max_tokens` at `4096` and `thinking.budget_tokens` at `1024`. Standard and heavy tiers are left unclamped.
 
 ## Model routing
 

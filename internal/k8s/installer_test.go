@@ -544,7 +544,10 @@ func TestModelsFilePassthroughEndpoint(t *testing.T) {
 		`modelCatalog:`,
 		`"gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30"}}`,
 		`"claude-haiku-5.5": {rates: {input: "1.00", output: "5.00", cacheRead: "0.10", cacheWrite: "1.25"}}`,
+		`m == llmRequest.messages[0]`,
 		`has(m.copilot_cache_control)`,
+		`{"type": "ephemeral"}`,
+		`{"role": "user", "content":`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
@@ -813,12 +816,29 @@ func TestCopilotSystemTextNormalised(t *testing.T) {
 	}
 	for _, m := range parsed.LLM.Models {
 		expr := m.FinalTransformation["messages"]
-		if !strings.Contains(expr, `m.role in ["system", "developer"]`) || !strings.Contains(expr, `.join("\n\n")`) {
-			t.Errorf("model %s: missing system text normalisation: %q", m.Name, expr)
+		for _, want := range []string{`m == llmRequest.messages[0]`, `m.role in ["system", "developer"]`, `{"type": "ephemeral"}`, `{"role": "user", "content":`, `.join("\n\n")`} {
+			if !strings.Contains(expr, want) {
+				t.Errorf("model %s: missing %q in system text normalisation: %q", m.Name, want, expr)
+			}
 		}
 	}
-	if strings.Contains(cfgData(t, &ClusterOptions{Namespace: "x", Provider: "direct", OpenAIKey: "k"}), "finalTransformation:") {
-		t.Errorf("non-Copilot models must not be rewritten")
+	// Non-Copilot models must not rewrite messages (light tier still clamps output tokens).
+	var directParsed struct {
+		LLM struct {
+			Models []struct {
+				Name                string
+				FinalTransformation map[string]string `yaml:"finalTransformation"`
+			}
+		} `yaml:"llm"`
+	}
+	dc := cfgData(t, &ClusterOptions{Namespace: "x", Provider: "direct", OpenAIKey: "k"})
+	if err := yaml.Unmarshal([]byte(dc), &directParsed); err != nil {
+		t.Fatalf("direct agentgateway config is not YAML: %v\n%s", err, dc)
+	}
+	for _, m := range directParsed.LLM.Models {
+		if m.FinalTransformation["messages"] != "" {
+			t.Errorf("non-Copilot model %s must not rewrite messages", m.Name)
+		}
 	}
 }
 
@@ -935,8 +955,15 @@ func TestNormalizeReasoningEffortRendered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(def, "reasoning_effort") {
-		t.Error("reasoning_effort must not be rendered by default")
+	if strings.Contains(def, "extauthz.reasoning_effort") {
+		t.Error("extauthz.reasoning_effort must not be rendered by default")
+	}
+	// Light tier always gets the low reasoning_effort and 4096 output clamp.
+	if !strings.Contains(def, `reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'`) {
+		t.Error("default copilot render missing light-tier reasoning_effort clamp")
+	}
+	if !strings.Contains(def, "max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'") {
+		t.Error("default copilot render missing light-tier max_completion_tokens clamp")
 	}
 	on, err := RenderManifests(opts("pinball:\n  normalize_reasoning_effort: true\n"))
 	if err != nil {
@@ -945,11 +972,25 @@ func TestNormalizeReasoningEffortRendered(t *testing.T) {
 	if !strings.Contains(on, "reasoning_effort: 'json(response.body).reasoning_effort'") {
 		t.Error("extAuthz metadata must copy reasoning_effort")
 	}
-	if n, m := strings.Count(on, "finalTransformation:"), strings.Count(on, "reasoning_effort: 'extauthz.reasoning_effort'"); n == 0 || n != m {
+	if n, m := strings.Count(on, "finalTransformation:"), strings.Count(on, "\n            reasoning_effort:"); n == 0 || n != m {
 		t.Errorf("finalTransformation blocks %d, with reasoning_effort %d", n, m)
+	}
+	if !strings.Contains(on, `default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)`) {
+		t.Error("light tier with normalize_reasoning_effort must merge extauthz and low clamp")
 	}
 	if !strings.Contains(on, "messages: |-\n") {
 		t.Error("copilot messages transformation lost")
+	}
+	// Direct (Anthropic) light tier clamps thinking budget and max_tokens.
+	dir, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "direct", AnthropicKey: "sk-ant-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dir, `thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'`) {
+		t.Error("direct render missing light-tier Anthropic thinking clamp")
+	}
+	if !strings.Contains(dir, "max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'") {
+		t.Error("direct render missing light-tier max_tokens clamp")
 	}
 }
 

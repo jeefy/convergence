@@ -304,6 +304,25 @@ r = json.loads(sys.stdin.read())
 assert [m["role"] for m in r["messages"]] == ["user"] and r["messages"][0]["content"] == "judge probe", r
 ' || fail "judge-caller request must reach the upstream without the system prompt"
 
+  echo "==> Light tier clamps reasoning_effort and output tokens"
+  curl -sf -m 30 "http://127.0.0.1:$GW/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d '{"model":"light","max_tokens":32000,"reasoning_effort":"high","messages":[{"role":"user","content":"title"}]}' >/dev/null || fail "light-tier clamp request failed"
+  curl -sf "http://127.0.0.1:$sport/_received" | tail -n 1 | python3 -c '
+import sys, json
+r = json.loads(sys.stdin.read())
+assert r.get("reasoning_effort") == "low", r
+assert r.get("max_tokens") == 4096, r
+' || fail "light-tier request did not clamp reasoning_effort and max_tokens"
+  # Standard tier leaves reasoning_effort and max_tokens unclamped.
+  curl -sf -m 30 "http://127.0.0.1:$GW/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d '{"model":"standard","max_tokens":16000,"reasoning_effort":"high","messages":[{"role":"user","content":"explain"}]}' >/dev/null || fail "standard-tier request failed"
+  curl -sf "http://127.0.0.1:$sport/_received" | tail -n 1 | python3 -c '
+import sys, json
+r = json.loads(sys.stdin.read())
+assert r.get("reasoning_effort") == "high", r
+assert r.get("max_tokens") == 16000, r
+' || fail "standard-tier request should not be clamped"
+
   echo "==> Asserting metrics"
   sleep 1
   local m r d tin

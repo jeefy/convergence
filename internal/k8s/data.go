@@ -8,6 +8,7 @@ import (
 // entry is one pinball model as rendered into pinball.yaml and agentgateway.
 type entry struct {
 	Name         string
+	Tier         models.Tier
 	Ref          string // agentgateway provider name serving it
 	Upstream     string
 	PromptTokens int
@@ -62,7 +63,7 @@ func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {
 		case models.UpstreamAnthropic:
 			ref = "anthropic-direct"
 		}
-		d.Entries = append(d.Entries, entry{m.PinballName, ref, m.UpstreamModel, m.PromptTokens, false})
+		d.Entries = append(d.Entries, entry{Name: m.PinballName, Tier: m.Tier, Ref: ref, Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens})
 	}
 	for _, p := range res.Passthrough {
 		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth})
