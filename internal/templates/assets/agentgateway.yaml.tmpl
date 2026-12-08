@@ -220,27 +220,46 @@ llm:
       finalTransformation:
         reasoning_effort: 'extauthz.reasoning_effort'
 {{- end }}
+{{- define "lightClampOpenAI" }}
+        reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'
+        max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
+{{- define "lightClampOpenAINorm" }}
+        reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
+        max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
+{{- define "lightClampAnthropic" }}
+        thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'
+        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
 {{- define "copilotSystem" }}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m.role in ["system", "developer"] && has(m.content) && m.content != null && (m.role == "developer" || type(m.content) != string) ? (has(m.copilot_cache_control) ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": m.copilot_cache_control} : {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}) : m)
+          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
 {{- end }}
 
   # system_prompt in config.yaml: a CEL request transformation on the served
   # models prepends the configured text (OpenAI chat, Responses and Anthropic Messages).
   #
   # Copilot models carry a finalTransformation on the converted chat completions
-  # body: Copilot ignores, for Claude models, a system message whose content is a
-  # list of parts (how Anthropic system blocks are converted) and the developer
-  # role (how Responses instructions are converted). Both become one plain-text
-  # system message.
+  # body: normalize leading system/developer text into one plain-text system message
+  # with copilot_cache_control (preserving any client breakpoint, defaulting to
+  # ephemeral), and demote mid-conversation system/developer messages to user role
+  # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
+  # short utility calls do not burn reasoning tokens.
   models:
 {{- range .Models.Models }}
+{{- $ref := providerRef .UpstreamProvider }}
+{{- $light := eq (printf "%s" .Tier) "light" }}
     - name: pinball-{{ .PinballName }}
       visibility: internal
-      provider: {reference: {{ providerRef .UpstreamProvider }}}
+      provider: {reference: {{ $ref }}}
       params: {model: {{ .UpstreamModel }}}
-{{- if eq (providerRef .UpstreamProvider) "copilot-completions" }}{{ template "copilotSystem" }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
+{{- if eq $ref "copilot-completions" }}{{ template "copilotSystem" }}{{ if $light }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $light }}
+      finalTransformation:{{ if eq $ref "anthropic-direct" }}{{ template "lightClampAnthropic" }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}

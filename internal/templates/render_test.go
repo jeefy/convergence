@@ -621,15 +621,101 @@ func TestCopilotSystemTextNormalised(t *testing.T) {
 		if m.Provider.Reference != "copilot-completions" {
 			t.Fatalf("copilot render has model %s on %s", m.Name, m.Provider.Reference)
 		}
-		for _, want := range []string{`m.role in ["system", "developer"]`, `m.role == "developer" || type(m.content) != string`, `has(m.copilot_cache_control)`, `{"role": "system", "content":`, `.join("\n\n")`, "m.content != null"} {
+		for _, want := range []string{
+			`m == llmRequest.messages[0]`,
+			`m.role in ["system", "developer"]`,
+			`has(m.copilot_cache_control)`,
+			`{"type": "ephemeral"}`,
+			`{"role": "system", "content":`,
+			`{"role": "user", "content":`,
+			`.join("\n\n")`,
+			"m.content != null",
+		} {
 			if !strings.Contains(expr, want) {
 				t.Errorf("model %s: finalTransformation lacks %q: %q", m.Name, want, expr)
 			}
 		}
 	}
+	// Non-Copilot models must not get the Copilot messages transformation
+	// (light-tier models still carry output/reasoning clamps).
 	_, files = render(t, func(c *config.Config) {})
-	if strings.Contains(files["agentgateway.yaml"], "finalTransformation:") {
-		t.Errorf("non-Copilot models must not be rewritten")
+	var nonCopilot parsedModels
+	if err := yaml.Unmarshal([]byte(files["agentgateway.yaml"]), &nonCopilot); err != nil {
+		t.Fatalf("rendered non-copilot config is not YAML: %v", err)
+	}
+	for _, m := range nonCopilot.LLM.Models {
+		if m.FinalTransformation["messages"] != "" {
+			t.Errorf("non-Copilot model %s must not rewrite messages", m.Name)
+		}
+	}
+}
+
+func TestLightTierOutputClamp(t *testing.T) {
+	type parsedModels struct {
+		LLM struct {
+			Models []struct {
+				Name                string
+				FinalTransformation map[string]string `yaml:"finalTransformation"`
+			}
+		} `yaml:"llm"`
+	}
+	// Copilot: light tier clamps reasoning_effort to "low" and output tokens to 4096;
+	// standard/heavy/opt- twins stay unclamped.
+	_, files := render(t, func(c *config.Config) {
+		c.Provider = config.ProviderCopilot
+		c.RequestLogDB = "postgres://db/x"
+	})
+	var p parsedModels
+	if err := yaml.Unmarshal([]byte(files["agentgateway.yaml"]), &p); err != nil {
+		t.Fatalf("rendered copilot config is not YAML: %v", err)
+	}
+	var sawLight, sawStandard bool
+	for _, m := range p.LLM.Models {
+		ft := m.FinalTransformation
+		switch m.Name {
+		case "pinball-claude-haiku-5.5":
+			sawLight = true
+			if !strings.Contains(ft["reasoning_effort"], `"low"`) {
+				t.Errorf("light model missing reasoning_effort clamp: %q", ft["reasoning_effort"])
+			}
+			if !strings.Contains(ft["max_completion_tokens"], "4096") || !strings.Contains(ft["max_tokens"], "4096") {
+				t.Errorf("light model missing max token clamps: %+v", ft)
+			}
+			if ft["thinking"] != "" {
+				t.Errorf("copilot light model should not set Anthropic thinking clamp: %q", ft["thinking"])
+			}
+		case "pinball-claude-sonnet-5.5", "pinball-claude-opus-5.5", "opt-claude-haiku-5.5":
+			sawStandard = true
+			if ft["reasoning_effort"] != "" || ft["max_completion_tokens"] != "" || ft["max_tokens"] != "" {
+				t.Errorf("non-light model %s must not carry light-tier clamps: %+v", m.Name, ft)
+			}
+		}
+	}
+	if !sawLight || !sawStandard {
+		t.Fatalf("expected light and standard models, got %+v", p.LLM.Models)
+	}
+
+	// Direct (Anthropic): light tier clamps thinking.budget_tokens to 1024 and max_tokens to 4096.
+	_, directFiles := render(t, func(c *config.Config) {
+		c.Provider = config.ProviderDirect
+		c.AnthropicKey = "sk-ant-test"
+	})
+	var dp parsedModels
+	if err := yaml.Unmarshal([]byte(directFiles["agentgateway.yaml"]), &dp); err != nil {
+		t.Fatalf("rendered direct config is not YAML: %v", err)
+	}
+	for _, m := range dp.LLM.Models {
+		ft := m.FinalTransformation
+		if m.Name == "pinball-claude-haiku-5.5" {
+			if !strings.Contains(ft["thinking"], "1024") {
+				t.Errorf("anthropic light model missing thinking budget clamp: %+v", ft)
+			}
+			if !strings.Contains(ft["max_tokens"], "4096") {
+				t.Errorf("anthropic light model missing max_tokens clamp: %+v", ft)
+			}
+		} else if len(ft) > 0 {
+			t.Errorf("direct non-light model %s must not have finalTransformation: %+v", m.Name, ft)
+		}
 	}
 }
 
@@ -789,8 +875,8 @@ func TestOAuthPassthroughAppendsBeta(t *testing.T) {
 
 func TestNormalizeReasoningEffort(t *testing.T) {
 	off, files := render(t, func(c *config.Config) { c.Provider = config.ProviderCopilot })
-	if strings.Contains(files["agentgateway.yaml"], "reasoning_effort") {
-		t.Error("reasoning_effort must not be rendered by default")
+	if strings.Contains(files["agentgateway.yaml"], "extauthz.reasoning_effort") {
+		t.Error("extauthz.reasoning_effort must not be rendered by default")
 	}
 	y := "pinball:\n  normalize_reasoning_effort: true\n"
 	if err := os.WriteFile(filepath.Join(off, "models.yaml"), []byte(y), 0o644); err != nil {
@@ -806,9 +892,13 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 	if !strings.Contains(ag, "reasoning_effort: 'json(response.body).reasoning_effort'") {
 		t.Error("extAuthz metadata must copy reasoning_effort")
 	}
-	// merged into the Copilot finalTransformation, not a second key
-	if strings.Count(ag, "finalTransformation:") != strings.Count(ag, "reasoning_effort: 'extauthz.reasoning_effort'") {
+	// merged into the Copilot finalTransformation, not a second key; light tier
+	// prefers extauthz.reasoning_effort and falls back to capping to "low".
+	if strings.Count(ag, "finalTransformation:") != strings.Count(ag, "\n        reasoning_effort:") {
 		t.Errorf("every finalTransformation must carry reasoning_effort:\n%s", ag)
+	}
+	if !strings.Contains(ag, `default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)`) {
+		t.Errorf("light tier with normalize_reasoning_effort must merge extauthz and low clamp:\n%s", ag)
 	}
 	if !strings.Contains(ag, "messages: |-\n") {
 		t.Error("copilot messages transformation lost")
