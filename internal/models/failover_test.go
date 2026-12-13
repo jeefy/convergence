@@ -1,6 +1,7 @@
 package models
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -84,5 +85,166 @@ func TestFailoverPrefixIsReserved(t *testing.T) {
 	r, _ := Resolve(config.ProviderCopilot, nil)
 	if err := r.ApplyPinball(p); err == nil || !strings.Contains(err.Error(), "pinball.models.failover/x: uses the reserved failover/ prefix") {
 		t.Errorf("pinball.models: got %v", err)
+	}
+}
+
+// liveModels gives the liveFailover keys their routes: claude-haiku-5.5 is a
+// pool model and a passthrough, the others are pool models only.
+const liveModels = `pinball:
+  models:
+    gemini-4-neon: {tier: heavy}
+passthrough:
+  claude-haiku-5.5: {provider: copilot, model: claude-haiku-5.5}
+  glm: {provider: ollama, model: glm-5.2, base_url: 'https://ollama.com', api_key_env: OLLAMA_CLOUD_KEY}
+  or-stub: {provider: openrouter, model: anthropic/claude-opus-5.5, base_url: 'http://stub:8080/v1'}
+` + liveFailover
+
+func copilotConfig() *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Provider = config.ProviderCopilot
+	return cfg
+}
+
+func TestApplyFailoverRoutesAndEndpoints(t *testing.T) {
+	r, err := ForConfig(copilotConfig(), writeModels(t, liveModels))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range r.Failover {
+		got = append(got, fmt.Sprintf("%s %s %t %s", c.Public, c.Key, c.Pinball, c.Tier))
+	}
+	want := []string{
+		"pinball-claude-haiku-5.5 claude-haiku-5.5 true light",
+		"claude-haiku-5.5 claude-haiku-5.5 false ",
+		"pinball-claude-sonnet-5.5 claude-sonnet-5.5 true standard",
+		"pinball-gemini-4-neon gemini-4-neon true heavy",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("chains:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	haiku, pass := r.Failover[0], r.Failover[1]
+	if haiku.Steps[0].Name != "failover/pinball-claude-haiku-5.5/1" || haiku.Steps[1].Name != "failover/pinball-claude-haiku-5.5/2" || pass.Steps[0].Name != "failover/claude-haiku-5.5/1" {
+		t.Errorf("step names: %+v %+v", haiku.Steps, pass.Steps)
+	}
+	// Passthrough endpoints keep their names; the local step gets one
+	// completions-only endpoint shared by every chain that uses it; a step
+	// with a passthrough's endpoint shares that endpoint.
+	local := haiku.Steps[0]
+	if !local.Completions || local.Endpoint != "ollama-ep3" || r.Failover[2].Steps[1].Endpoint != "ollama-ep3" || pass.Steps[0].Endpoint != "ollama-ep3" {
+		t.Errorf("local step endpoints: %+v / %+v", local, r.Failover[2].Steps[1])
+	}
+	if local.BaseURL != "http://llm-host:8081" {
+		t.Errorf("the Ollama URL must not replace a step's own base_url: %q", local.BaseURL)
+	}
+	if s := r.Failover[3].Steps[0]; s.Endpoint != "openrouter-ep2" {
+		t.Errorf("gemini step must share or-stub's endpoint: %+v", s)
+	}
+	if s := haiku.Steps[1]; s.Endpoint != "" || s.Completions {
+		t.Errorf("OpenRouter step without base_url must use openrouter-direct: %+v", s)
+	}
+	var eps []string
+	for _, e := range r.Endpoints() {
+		eps = append(eps, e.Endpoint)
+	}
+	if strings.Join(eps, " ") != "ollama-ep1 openrouter-ep2 ollama-ep3" {
+		t.Errorf("Endpoints() = %v", eps)
+	}
+	if got := strings.Join(r.KeyEnvs(), " "); got != "OLLAMA_CLOUD_KEY OPENROUTER_API_KEY" {
+		t.Errorf("KeyEnvs() = %s", got)
+	}
+	if !r.UsesFamily(UpstreamOpenRouter) || r.UsesFamily(UpstreamOllama) {
+		t.Error("steps on endpoints must not render the shared ollama provider; the OpenRouter step needs openrouter-direct")
+	}
+	prices := map[string]string{}
+	for _, p := range r.ModelCatalog() {
+		for _, m := range p.Models {
+			prices[p.Provider+"/"+m.Model] = m.Rate.Input
+		}
+	}
+	for k, v := range map[string]string{"ollama/qwen4-35b-a3b": "0", "openrouter/anthropic/claude-haiku-5.5": "0.10", "openrouter/google/gemini-4-neon": "3.00"} {
+		if prices[k] != v {
+			t.Errorf("catalog %s = %q, want %q", k, prices[k], v)
+		}
+	}
+}
+
+func TestApplyFailoverRejects(t *testing.T) {
+	steps := Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamOllama, Model: "m"}}}}
+	for name, tc := range map[string]struct {
+		res  *Resolved
+		f    Failover
+		want string
+	}{
+		"unknown key":      {&Resolved{}, steps, "failover.x: not a Pinball model or passthrough name"},
+		"oauth key":        {&Resolved{Models: []Model{{PinballName: "x"}}, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamAnthropic, KeyEnv: "K", Auth: AuthOAuth}}}, steps, "failover.x: an auth: oauth passthrough can't have a failover chain"},
+		"ollama w/o url":   {&Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}, steps, "failover.x[0]: provider ollama needs base_url"},
+		"shared anthropic": {&Resolved{Provider: config.ProviderCopilot, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamAnthropic, Model: "m"}}}}, "failover.x[0]: provider anthropic needs api_key_env unless provider is direct"},
+		"shared openai":    {&Resolved{Provider: config.ProviderOllama, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamOpenAI, Model: "m"}}}}, "failover.x[0]: provider openai needs api_key_env unless provider is direct"},
+		"oauth token":      {&Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}, {Name: "sub", Provider: UpstreamAnthropic, Model: "m", KeyEnv: "SUB_TOKEN", Auth: AuthOAuth, Endpoint: "anthropic-ep1"}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamAnthropic, Model: "m", KeyEnv: "SUB_TOKEN"}}}}, "failover.x[0]: api_key_env SUB_TOKEN is an auth: oauth passthrough's token"},
+	} {
+		if err := tc.res.ApplyFailover(tc.f, "", false); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+	r := &Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}
+	if err := r.ApplyFailover(steps, "http://ollama:11434", false); err != nil || r.Failover[0].Steps[0].BaseURL != "http://ollama:11434" {
+		t.Errorf("ollama steps default to the local Ollama URL: %v %+v", err, r.Failover)
+	}
+}
+
+// TestApplyFailoverStepKeys covers what tells endpoints apart (completions-only,
+// auth), a key only a step names, and steps that need no shared key.
+func TestApplyFailoverStepKeys(t *testing.T) {
+	r, err := ForConfig(copilotConfig(), writeModels(t, `passthrough:
+  glm: {provider: ollama, model: glm-5.2, base_url: 'https://ollama.com', api_key_env: OLLAMA_CLOUD_KEY}
+  sub: {provider: anthropic, model: m, api_key_env: K, auth: oauth}
+  keyed: {provider: anthropic, model: m, api_key_env: K}
+failover:
+  glm:
+    - {provider: ollama, model: glm-5.2, base_url: 'https://ollama.com', api_key_env: OLLAMA_CLOUD_KEY}
+    - {provider: openrouter, model: anthropic/claude-haiku-5.5, api_key_env: OR_LIGHT_KEY}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := map[string]string{}
+	for _, p := range r.Passthrough {
+		ep[p.Name] = p.Endpoint
+	}
+	if ep["sub"] == ep["keyed"] {
+		t.Errorf("entries that differ only in auth need two endpoints: %v", ep)
+	}
+	if s := r.Failover[0].Steps[0]; !s.Completions || s.Endpoint == ep["glm"] {
+		t.Errorf("an ollama step needs a completions-only endpoint of its own, not %s: %+v", ep["glm"], s)
+	}
+	if got := strings.Join(r.KeyEnvs(), " "); got != "K OLLAMA_CLOUD_KEY OR_LIGHT_KEY" {
+		t.Errorf("KeyEnvs() = %s, want the step-only OR_LIGHT_KEY too", got)
+	}
+	for name, tc := range map[string]struct {
+		prov config.ProviderType
+		step Passthrough
+	}{
+		"direct":           {config.ProviderDirect, Passthrough{Provider: UpstreamAnthropic, Model: "m"}},
+		"own key":          {config.ProviderCopilot, Passthrough{Provider: UpstreamOpenAI, Model: "m", KeyEnv: "STEP_KEY"}},
+		"keyless base_url": {config.ProviderOllama, Passthrough{Provider: UpstreamOpenAI, Model: "m", BaseURL: "http://llm-host:8081/v1"}},
+	} {
+		res := &Resolved{Provider: tc.prov, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}
+		if err := res.ApplyFailover(Failover{"x": {{Passthrough: tc.step}}}, "", false); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCompletionsPath(t *testing.T) {
+	for base, want := range map[string]string{
+		"http://llm-host:8081":     "/v1/chat/completions",
+		"http://llm-host:8081/":    "/v1/chat/completions",
+		"http://llm-host:8081/v1":  "",
+		"https://x.example/api/v1": "",
+	} {
+		if got := (Passthrough{BaseURL: base}).CompletionsPath(); got != want {
+			t.Errorf("%s: got %q, want %q", base, got, want)
+		}
 	}
 }

@@ -76,8 +76,9 @@ var openRouterRates = map[string]CatalogRate{
 }
 
 // ModelCatalog builds the inline agentgateway modelCatalog entries for the
-// upstream models actually configured on r (pool + passthrough). Local Ollama
-// models get 0/0 rates so agentgateway logs 0 instead of Missing/NULL.
+// upstream models actually configured on r (pool, passthrough and failover
+// steps). Local Ollama models get 0/0 rates so agentgateway logs 0 instead of
+// Missing/NULL.
 func (r *Resolved) ModelCatalog() []CatalogProvider {
 	byProv := map[string]map[string]CatalogRate{}
 	add := func(provider, model string) {
@@ -106,7 +107,7 @@ func (r *Resolved) ModelCatalog() []CatalogProvider {
 	for _, m := range r.Models {
 		add(m.UpstreamProvider, m.UpstreamModel)
 	}
-	for _, p := range r.Passthrough {
+	for _, p := range r.allEntries() {
 		add(p.Provider, p.Model)
 	}
 	provs := make([]string, 0, len(byProv))

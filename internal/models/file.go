@@ -91,7 +91,14 @@ func ForConfig(cfg *config.Config, dir string) (*Resolved, error) {
 	if len(res.Images) > 0 && cfg.Provider != config.ProviderCopilot {
 		return nil, fmt.Errorf("models.yaml: images needs provider copilot")
 	}
-	return res, res.ApplyPinball(pb)
+	if err := res.ApplyPinball(pb); err != nil {
+		return nil, err
+	}
+	fo, err := ParseFailover(data)
+	if err != nil {
+		return nil, err
+	}
+	return res, res.ApplyFailover(fo, cfg.OllamaURL, cfg.DiscoverModels)
 }
 
 // StarterFile returns a commented models.yaml showing every default.

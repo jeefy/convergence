@@ -72,6 +72,12 @@ type Resolved struct {
 	// Images are image generation models served by agentgateway's native Copilot provider
 	// (models.yaml `images:`); needs provider copilot. Empty renders nothing.
 	Images []string
+	// Failover are the chains of models.yaml `failover:` (ApplyFailover), in key
+	// order, the Pinball route before the passthrough route of the same key.
+	Failover []Chain
+	// discover is config discover_models: a Pinball pick outside the pool goes
+	// to pinball-live instead of the fallback (see FailoverRetry).
+	discover bool
 }
 
 // Thresholds are pinball's score cutoffs (pinball 0.9.0 schema).
@@ -288,8 +294,9 @@ func validateOverrides(o Overrides) error {
 	return nil
 }
 
-// Endpoints lists the custom passthrough endpoints (one provider block each).
-func (r *Resolved) Endpoints() []Passthrough { return Endpoints(r.Passthrough) }
+// Endpoints lists the custom endpoints of passthrough entries and failover
+// steps (one provider block each).
+func (r *Resolved) Endpoints() []Passthrough { return Endpoints(r.allEntries()) }
 
 // OAuthBeta is the anthropic-beta flag a Claude subscription token needs.
 const OAuthBeta = "oauth-2025-04-20"
@@ -317,9 +324,10 @@ func (r *Resolved) OAuthBetaCEL() string {
 }
 
 // KeyEnvs lists the env var names the gateway reads API keys from: passthrough
-// endpoints, plus OpenRouterKeyEnv when the shared OpenRouter provider is used.
+// and failover step endpoints, plus OpenRouterKeyEnv when the shared OpenRouter
+// provider is used.
 func (r *Resolved) KeyEnvs() []string {
-	envs := KeyEnvs(r.Passthrough)
+	envs := KeyEnvs(r.allEntries())
 	if r.UsesFamily(UpstreamOpenRouter) && !slices.Contains(envs, OpenRouterKeyEnv) {
 		envs = append(envs, OpenRouterKeyEnv)
 		sort.Strings(envs)
@@ -327,14 +335,15 @@ func (r *Resolved) KeyEnvs() []string {
 	return envs
 }
 
-// UsesFamily reports whether any model is served by the given upstream family.
+// UsesFamily reports whether any model or failover step is served by the
+// shared provider of the given upstream family.
 func (r *Resolved) UsesFamily(family string) bool {
 	for _, m := range r.Models {
 		if m.UpstreamProvider == family {
 			return true
 		}
 	}
-	for _, p := range r.Passthrough {
+	for _, p := range r.allEntries() {
 		if p.Provider == family && p.Endpoint == "" {
 			return true
 		}

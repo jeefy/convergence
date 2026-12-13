@@ -2,9 +2,12 @@ package models
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeefy/convergence/internal/config"
 )
 
 // Failover is the `failover:` block of models.yaml: per model name, the steps
@@ -85,4 +88,116 @@ func ParseFailover(data []byte) (Failover, error) {
 		out[key] = steps
 	}
 	return out, nil
+}
+
+// Chain is the failover chain of one route: the public model name the route
+// already uses becomes a virtual model over its primary and the steps.
+type Chain struct {
+	Public  string // pinball-<Key> on the Pinball route, <Key> on the passthrough route
+	Key     string // the failover: key
+	Pinball bool   // the Pinball route
+	Tier    Tier   // tier of the Pinball model (Pinball route only)
+	// Steps have Name set to their internal model name (failover/<Public>/<n>)
+	// and Endpoint to their provider block.
+	Steps []Step
+}
+
+// ApplyFailover resolves f against r's models. A key names a Pinball model, a
+// passthrough or both, and every route it names gets a chain. ollamaURL is the
+// base_url of ollama steps that set none ("" on a cluster, where they need
+// one); discover is config discover_models (Pinball picks outside the pool go
+// to pinball-live, which has no chain).
+func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) error {
+	r.discover = discover
+	tiers := map[string]Tier{}
+	for _, m := range r.Models {
+		tiers[m.PinballName] = m.Tier
+	}
+	pass := map[string]Passthrough{}
+	seen := map[endpointKey]string{}
+	oauthKeys := map[string]bool{}
+	for _, p := range r.Passthrough {
+		pass[p.Name] = p
+		if p.Endpoint != "" {
+			seen[p.endpointKey()] = p.Endpoint
+		}
+		if p.Auth == AuthOAuth {
+			oauthKeys[p.KeyEnv] = true
+		}
+	}
+	keys := make([]string, 0, len(f))
+	for k := range f {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		tier, inPool := tiers[key]
+		p, isPass := pass[key]
+		if !inPool && !isPass {
+			return fmt.Errorf("models.yaml: failover.%s: not a Pinball model or passthrough name", key)
+		}
+		if isPass && p.Auth == AuthOAuth {
+			return fmt.Errorf("models.yaml: failover.%s: an auth: oauth passthrough can't have a failover chain (subscription tokens never serve fall-through traffic)", key)
+		}
+		steps := make([]Step, len(f[key]))
+		for i, s := range f[key] {
+			if s.Provider == UpstreamOllama {
+				// Completions-only, so Messages requests are translated to chat
+				// completions rather than the Responses API.
+				s.Completions = true
+				if s.BaseURL == "" {
+					s.BaseURL = ollamaURL
+				}
+				if s.BaseURL == "" {
+					return fmt.Errorf("models.yaml: failover.%s[%d]: provider ollama needs base_url", key, i)
+				}
+			}
+			// Locally the shared anthropic and openai providers read
+			// ANTHROPIC_API_KEY and OPENAI_API_KEY, which only provider direct
+			// passes to the gateway (it would not start). A cluster follows the
+			// same rule.
+			if (s.Provider == UpstreamAnthropic || s.Provider == UpstreamOpenAI) && s.BaseURL == "" && s.KeyEnv == "" && r.Provider != config.ProviderDirect {
+				return fmt.Errorf("models.yaml: failover.%s[%d]: provider %s needs api_key_env unless provider is direct", key, i, s.Provider)
+			}
+			if oauthKeys[s.KeyEnv] {
+				return fmt.Errorf("models.yaml: failover.%s[%d]: api_key_env %s is an auth: oauth passthrough's token (subscription tokens never serve fall-through traffic)", key, i, s.KeyEnv)
+			}
+			if s.BaseURL != "" || s.KeyEnv != "" {
+				k := s.endpointKey()
+				if seen[k] == "" {
+					seen[k] = fmt.Sprintf("%s-ep%d", s.Provider, len(seen)+1)
+				}
+				s.Endpoint = seen[k]
+			}
+			steps[i] = s
+		}
+		if inPool {
+			r.Failover = append(r.Failover, newChain("pinball-"+key, key, true, tier, steps))
+		}
+		if isPass {
+			r.Failover = append(r.Failover, newChain(key, key, false, "", steps))
+		}
+	}
+	return nil
+}
+
+func newChain(public, key string, pinball bool, tier Tier, steps []Step) Chain {
+	c := Chain{Public: public, Key: key, Pinball: pinball, Tier: tier, Steps: make([]Step, len(steps))}
+	for i, s := range steps {
+		s.Name = fmt.Sprintf("%s%s/%d", failoverPrefix, public, i+1)
+		c.Steps[i] = s
+	}
+	return c
+}
+
+// allEntries are the passthrough entries plus every failover step: all the
+// non-pool models that need a provider block, a key or a price.
+func (r *Resolved) allEntries() []Passthrough {
+	out := append([]Passthrough(nil), r.Passthrough...)
+	for _, c := range r.Failover {
+		for _, s := range c.Steps {
+			out = append(out, s.Passthrough)
+		}
+	}
+	return out
 }

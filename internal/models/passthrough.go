@@ -26,6 +26,29 @@ type Passthrough struct {
 	Auth string
 	// Endpoint is the agentgateway provider name of a custom endpoint ("" = shared family provider).
 	Endpoint string
+	// Completions renders the endpoint as a completions-only custom provider
+	// (ollama failover steps; see CompletionsPath).
+	Completions bool
+}
+
+// endpointKey identifies one custom endpoint provider block.
+type endpointKey struct {
+	provider, baseURL, keyEnv, auth string
+	completions                     bool
+}
+
+func (p Passthrough) endpointKey() endpointKey {
+	return endpointKey{p.Provider, p.BaseURL, p.KeyEnv, p.Auth, p.Completions}
+}
+
+// CompletionsPath is the format path of a completions-only endpoint: a custom
+// provider appends /chat/completions to the base_url path, so a base_url with
+// no path needs the full path. "" when base_url has a path (for example /v1).
+func (p Passthrough) CompletionsPath() string {
+	if u, err := url.Parse(p.BaseURL); err == nil && (u.Path == "" || u.Path == "/") {
+		return "/v1/chat/completions"
+	}
+	return ""
 }
 
 type passthroughEntry struct {
@@ -88,13 +111,13 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	// One provider per distinct (provider, base_url, api_key_env, auth).
-	seen := map[[4]string]string{}
+	seen := map[endpointKey]string{}
 	for i := range out {
 		p := &out[i]
 		if p.BaseURL == "" && p.KeyEnv == "" {
 			continue
 		}
-		k := [4]string{p.Provider, p.BaseURL, p.KeyEnv, p.Auth}
+		k := p.endpointKey()
 		if seen[k] == "" {
 			seen[k] = fmt.Sprintf("%s-ep%d", p.Provider, len(seen)+1)
 		}
