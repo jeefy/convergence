@@ -24,6 +24,14 @@
             messages: |-
               llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
 {{- end }}
+{{- /* transforms renders a models.Transform: the family's own transforms,
+     then the light-tier clamp and Pinball's normalized reasoning effort. */}}
+{{- define "transforms" }}
+{{- if eq .Family "copilot" }}{{ template "copilotSystem" }}{{ if .Light }}{{ if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if .Norm }}{{ template "effortKey" }}{{ end }}
+{{- else if .Light }}
+          finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
+{{- else if .Norm }}{{ template "effortOnly" }}{{ end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Namespace
@@ -279,13 +287,11 @@ stringData:
       # short utility calls do not burn reasoning tokens.
       models:
 {{- range .Entries }}
-{{- $light := eq (printf "%s" .Tier) "light" }}
         - name: pinball-{{ .Name }}
           visibility: internal
           provider: {reference: {{ .Ref }}}
           params: {model: {{ .Upstream }}}
-{{- if eq .Ref "copilot-completions" }}{{ template "copilotSystem" }}{{ if $light }}{{ if $.R.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $light }}
-          finalTransformation:{{ if eq .Ref "anthropic-direct" }}{{ template "lightClampAnthropic" }}{{ if $.R.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
+{{- template "transforms" .Transform }}
 {{- with $.SystemPrompt.YAMLTransformation 10 }}
 {{ . }}
 {{- end }}
@@ -313,7 +319,7 @@ stringData:
         - name: {{ .Name }}
           provider: {reference: {{ .Ref }}}
           params: {model: {{ .Upstream }}}
-{{- if eq .Ref "copilot-completions" }}{{ template "copilotSystem" }}{{ end }}
+{{- template "transforms" .Transform }}
 {{- if not .OAuth }}
 {{- with $.SystemPrompt.YAMLTransformation 10 }}
 {{ . }}

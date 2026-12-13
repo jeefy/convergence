@@ -13,6 +13,7 @@ type entry struct {
 	Upstream     string
 	PromptTokens int
 	OAuth        bool // subscription token: Anthropic needs its Claude Code system block first, so no system prompt is prepended
+	Transform    models.Transform
 }
 
 type templateData struct {
@@ -63,10 +64,10 @@ func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {
 		case models.UpstreamAnthropic:
 			ref = "anthropic-direct"
 		}
-		d.Entries = append(d.Entries, entry{Name: m.PinballName, Tier: m.Tier, Ref: ref, Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens})
+		d.Entries = append(d.Entries, entry{Name: m.PinballName, Tier: m.Tier, Ref: ref, Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens, Transform: res.ModelTransform(m)})
 	}
 	for _, p := range res.Passthrough {
-		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth})
+		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth, Transform: res.PassthroughTransform(p)})
 	}
 	return d
 }

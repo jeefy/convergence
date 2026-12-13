@@ -239,6 +239,14 @@ llm:
         messages: |-
           llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
 {{- end }}
+{{- /* transforms renders a models.Transform: the family's own transforms,
+     then the light-tier clamp and Pinball's normalized reasoning effort. */}}
+{{- define "transforms" }}
+{{- if eq .Family "copilot" }}{{ template "copilotSystem" }}{{ if .Light }}{{ if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if .Norm }}{{ template "effortKey" }}{{ end }}
+{{- else if .Light }}
+      finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
+{{- else if .Norm }}{{ template "effortOnly" }}{{ end }}
+{{- end }}
 
   # system_prompt in config.yaml: a CEL request transformation on the served
   # models prepends the configured text (OpenAI chat, Responses and Anthropic Messages).
@@ -252,14 +260,11 @@ llm:
   # short utility calls do not burn reasoning tokens.
   models:
 {{- range .Models.Models }}
-{{- $ref := providerRef .UpstreamProvider }}
-{{- $light := eq (printf "%s" .Tier) "light" }}
     - name: pinball-{{ .PinballName }}
       visibility: internal
-      provider: {reference: {{ $ref }}}
+      provider: {reference: {{ providerRef .UpstreamProvider }}}
       params: {model: {{ .UpstreamModel }}}
-{{- if eq $ref "copilot-completions" }}{{ template "copilotSystem" }}{{ if $light }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $light }}
-      finalTransformation:{{ if eq $ref "anthropic-direct" }}{{ template "lightClampAnthropic" }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
+{{- template "transforms" ($.Models.ModelTransform .) }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}
@@ -287,7 +292,7 @@ llm:
     - name: {{ .Name }}
       provider: {reference: {{ if .Endpoint }}{{ .Endpoint }}{{ else }}{{ providerRef .Provider }}{{ end }}}
       params: {model: {{ .Model }}}
-{{- if and (not .Endpoint) (eq (providerRef .Provider) "copilot-completions") }}{{ template "copilotSystem" }}{{ end }}
+{{- template "transforms" ($.Models.PassthroughTransform .) }}
 {{- /* oauth: Anthropic needs its Claude Code system block first, so no system prompt is prepended */}}
 {{- if ne .Auth "oauth" }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
