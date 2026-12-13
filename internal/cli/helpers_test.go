@@ -23,6 +23,10 @@ echo "$@" >> "$FAKE_LOG"
 echo "DSN=$PINBALL_OPT_DB_DSN" >> "$FAKE_LOG.env"
 echo "COMPOSE_PROVIDER=$PODMAN_COMPOSE_PROVIDER" >> "$FAKE_LOG.env"
 case "$*" in
+  ps\ *"--format json"*)
+    sep=; printf '['
+    for s in $FAKE_RUNNING; do printf '%s{"Labels":{"com.docker.compose.service":"%s"}}' "$sep" "$s"; sep=,; done
+    echo ']'; exit 0;;
   ps\ *|*" ps "*) for s in $FAKE_RUNNING; do echo "$s"; done; exit 0;;
   info\ *RemoteSocket.Path*) echo "$FAKE_SOCKET"; exit 0;;
 esac

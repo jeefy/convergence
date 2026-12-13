@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -216,7 +217,7 @@ func (e *ComposeEngine) RunningServices(ctx context.Context, dir string) ([]stri
 		cmd = exec.CommandContext(ctx, e.binary, "ps",
 			"--filter", "label=com.docker.compose.project.config_files="+composeFile,
 			"--filter", "status=running",
-			"--format", `{{index .Labels "com.docker.compose.service"}}`)
+			"--format", "json")
 		cmd.Dir = dir
 	}
 	var stderr bytes.Buffer
@@ -225,7 +226,29 @@ func (e *ComposeEngine) RunningServices(ctx context.Context, dir string) ([]stri
 	if err != nil {
 		return nil, fmt.Errorf("%s %s failed: %w (stderr: %s)", e.Name(), operation, err, strings.TrimSpace(stderr.String()))
 	}
+	if e.Name() == "podman" {
+		return podmanServices(out)
+	}
 	return strings.Fields(string(out)), nil
+}
+
+// podmanServices reads compose service names from `podman ps --format json`.
+// No ps template works on every supported Podman: 4.x has no Label helper and
+// 6.x shadows the Labels map with a string. The JSON Labels map is stable.
+func podmanServices(out []byte) ([]string, error) {
+	var rows []struct {
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return nil, fmt.Errorf("parsing podman ps JSON: %w", err)
+	}
+	var services []string
+	for _, r := range rows {
+		if s := r.Labels["com.docker.compose.service"]; s != "" {
+			services = append(services, s)
+		}
+	}
+	return services, nil
 }
 
 // PortConflictError names a host port that something else already holds.

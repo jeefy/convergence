@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Copilot `finalTransformation` on `messages` (compose and Kubernetes) now preserves or defaults `copilot_cache_control: {"type": "ephemeral"}` on the leading `system`/`developer` message and demotes mid-conversation `system`/`developer` messages to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate conversation KV cache.
 - Light-tier Pinball models (`pinball-<light>`) now clamp output and reasoning tokens at the gateway (`max_tokens`/`max_completion_tokens` capped at `4096`, client-supplied `reasoning_effort` capped to `low` on OpenAI/Copilot/Ollama unless overridden by `normalize_reasoning_effort`, and Anthropic `thinking.budget_tokens` capped at `1024`) to stop short utility calls (such as session titlers) from burning reasoning tokens.
 
+### Fixed
+
+- Podman 6: `start` on a running stack and `upgrade` failed with `cannot index slice/array with type string`, and `status` fell back to HTTP probes, because Podman 6 made the `ps` template's `Labels` field a string. The running-services check now parses `podman ps --format json`, which has the same `Labels` map on Podman 4.9 (Ubuntu 24.04) through 6.2. Covered by unit tests and the `upgrade` step of `tests/test_e2e_local.sh`.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
