@@ -1,0 +1,139 @@
+# Rendered by convergence. Contains NO secrets: provider API keys are read by
+# agentgateway from its environment (env interpolation, verified against
+# agentgateway v1.8.1), which compose fills from the 0600 .env file.
+config:
+  statsAddr: 0.0.0.0:15020
+  connectionTerminationDeadline: 600s
+  logging:
+    format: json
+  modelCatalog:
+    - inline:
+        providers:
+          anthropic:
+            models:
+              "claude-haiku-5-5": {rates: {input: "1.00", output: "5.00", cacheRead: "0.10", cacheWrite: "1.25"}}
+              "claude-opus-5-5": {rates: {input: "15.00", output: "75.00", cacheRead: "1.50", cacheWrite: "18.75"}}
+              "claude-sonnet-5-5": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30", cacheWrite: "3.75"}}
+
+# accessLog.add lets pinball-optimize find routed requests (attributes_json->>'pinball.tier').
+frontendPolicies:
+  accessLog:
+    add:
+      pinball.model: 'default(extauthz.model, null)'
+      pinball.tier: 'default(extauthz.tier, null)'
+      pinball.reason: 'default(extauthz.reason, null)'
+      pinball.score: 'default(extauthz.score, null)'
+      pinball.est_tokens: 'default(extauthz.est_tokens, null)'
+
+gateways:
+  default:
+    port: 3000
+    extProc:
+      conditional:
+        - condition: 'request.method == "POST" && !request.path.endsWith("/embeddings")'
+          host: "stand-in:9101"
+          # failClosed (default): Stand-In down => request rejected, nothing
+          # unscrubbed leaves. failOpen only with `init --fail-open`.
+          failureMode: failClosed
+          processingOptions:
+            requestHeaderMode: send
+            responseHeaderMode: send
+            requestBodyMode: fullDuplexStreamed
+            responseBodyMode: fullDuplexStreamed
+            requestTrailerMode: send
+            responseTrailerMode: send
+          policies:
+            http: {requestTimeout: 5s}
+
+llm:
+  policies:
+    timeout:
+      responseIdleTimeout: 120s
+    transformations:
+      response:
+        set:
+          # Surface Pinball's pick to clients: with model=auto the body says the real model, which
+          # clients report as a "route change". Absent when Pinball did not run (explicit model).
+          x-pinball-model: 'default(extauthz.model, "")'
+          x-pinball-tier: 'default(extauthz.tier, "")'
+          x-pinball-reason: 'default(extauthz.reason, "")'
+    extAuthz:
+      conditional:
+        - condition: 'request.method == "POST" && json(request.body).model in ["auto", "pinball"]'
+          host: "pinball:9201"
+          # allow on purpose: if Pinball is down the request routes to the
+          # fallback target. That only affects model choice, never confidentiality
+          # (scrubbing is the ext_proc above).
+          failureMode: allow
+          includeRequestBody: {maxRequestBytes: 16777216}
+          includeRequestHeaders: [content-type, x-pinball-tier, x-pinball-min-tier, x-agw-caller]
+          protocol:
+            http:
+              path: '"/check"'
+              metadata:
+                model: 'json(response.body).model'
+                tier: 'json(response.body).tier'
+                reason: 'json(response.body).reason'
+                score: 'json(response.body).score'
+                est_tokens: 'json(response.body).est_tokens'
+
+  providers:
+    - name: anthropic-direct
+      provider: anthropic
+      params:
+        apiKey: "$ANTHROPIC_API_KEY"
+
+  # Generated from internal/models (override: ~/.convergence/models.yaml).
+  virtualModels:
+    - name: auto
+      routing: &pinball_routing
+        conditional:
+          targets:
+            - {when: 'default(extauthz.model, "") == "claude-haiku-5.5"', model: pinball-claude-haiku-5.5}
+            - {when: 'default(extauthz.model, "") == "claude-sonnet-5.5"', model: pinball-claude-sonnet-5.5}
+            - {when: 'default(extauthz.model, "") == "claude-opus-5.5"', model: pinball-claude-opus-5.5}
+            - {model: pinball-claude-sonnet-5.5}
+    - name: pinball
+      routing: *pinball_routing
+    - name: light
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-haiku-5.5}
+    - name: standard
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-sonnet-5.5}
+    - name: heavy
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-opus-5.5}
+
+  # system_prompt in config.yaml: a CEL request transformation on the served
+  # models prepends the configured text (OpenAI chat, Responses and Anthropic Messages).
+  #
+  # Copilot models carry a finalTransformation on the converted chat completions
+  # body: normalize leading system/developer text into one plain-text system message
+  # with copilot_cache_control (preserving any client breakpoint, defaulting to
+  # ephemeral), and demote mid-conversation system/developer messages to user role
+  # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
+  # short utility calls do not burn reasoning tokens.
+  models:
+    - name: pinball-claude-haiku-5.5
+      visibility: internal
+      provider: {reference: anthropic-direct}
+      params: {model: claude-haiku-5-5}
+      finalTransformation:
+        thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'
+        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+    - name: pinball-claude-sonnet-5.5
+      visibility: internal
+      provider: {reference: anthropic-direct}
+      params: {model: claude-sonnet-5-5}
+    - name: pinball-claude-opus-5.5
+      visibility: internal
+      provider: {reference: anthropic-direct}
+      params: {model: claude-opus-5-5}
