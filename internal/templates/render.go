@@ -251,6 +251,8 @@ func providerRef(family string) (string, error) {
 		return "openai-direct", nil
 	case models.UpstreamAnthropic:
 		return "anthropic-direct", nil
+	case models.UpstreamOpenRouter:
+		return "openrouter-direct", nil
 	}
 	return "", fmt.Errorf("unknown upstream family %q", family)
 }

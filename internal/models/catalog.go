@@ -22,7 +22,7 @@ type CatalogEntry struct {
 }
 
 // CatalogProvider groups CatalogEntry items under one agentgateway provider key
-// (matches gen_ai_system: copilot, anthropic, openai, ollama).
+// (matches gen_ai_system: copilot, anthropic, openai, ollama, openrouter).
 type CatalogProvider struct {
 	Provider string
 	Models   []CatalogEntry
@@ -65,6 +65,16 @@ var knownCatalogRates = map[string]CatalogRate{
 	"kimi-k3":                    {Input: "1.00", Output: "4.00", CacheRead: "0.10", CacheWrite: "1.00"},
 }
 
+// openRouterRates are OpenRouter's published prices (USD per 1M tokens,
+// fetched 2026-12-13), keyed by OpenRouter model id. Estimates, like
+// knownCatalogRates.
+var openRouterRates = map[string]CatalogRate{
+	"anthropic/claude-haiku-5.5":  {Input: "0.10", Output: "0.50", CacheRead: "0.01", CacheWrite: "0.125"},
+	"anthropic/claude-sonnet-5.5": {Input: "2.00", Output: "10.00", CacheRead: "0.10", CacheWrite: "2.50"},
+	"anthropic/claude-opus-5.5":   {Input: "4.00", Output: "20.00", CacheRead: "0.20", CacheWrite: "5.00"},
+	"google/gemini-4-neon":        {Input: "3.00", Output: "15.00", CacheRead: "0.15", CacheWrite: "0.0833"},
+}
+
 // ModelCatalog builds the inline agentgateway modelCatalog entries for the
 // upstream models actually configured on r (pool + passthrough). Local Ollama
 // models get 0/0 rates so agentgateway logs 0 instead of Missing/NULL.
@@ -78,8 +88,12 @@ func (r *Resolved) ModelCatalog() []CatalogProvider {
 		if provider == UpstreamOllama {
 			rate = CatalogRate{Input: "0", Output: "0"}
 		} else {
+			rates := knownCatalogRates
+			if provider == UpstreamOpenRouter {
+				rates = openRouterRates
+			}
 			var ok bool
-			rate, ok = knownCatalogRates[model]
+			rate, ok = rates[model]
 			if !ok {
 				return
 			}

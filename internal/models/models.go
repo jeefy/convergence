@@ -8,6 +8,7 @@ package models
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,13 +31,18 @@ const (
 	UpstreamOpenAI    = "openai"
 	UpstreamAnthropic = "anthropic"
 	UpstreamOllama    = "ollama"
+	// UpstreamOpenRouter is OpenRouter's API (agentgateway's openrouter preset).
+	UpstreamOpenRouter = "openrouter"
 )
+
+// OpenRouterKeyEnv is the env var the shared OpenRouter provider reads its key from.
+const OpenRouterKeyEnv = "OPENROUTER_API_KEY"
 
 // Model is one routable pinball model.
 type Model struct {
 	PinballName      string // key in pinball.yaml `models:` and tiers
 	Tier             Tier
-	UpstreamProvider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama
+	UpstreamProvider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama | UpstreamOpenRouter
 	UpstreamModel    string // model id sent upstream
 	PromptTokens     int    // pinball cost cap for this model
 }
@@ -226,6 +232,8 @@ func splitSpec(provider config.ProviderType, spec string) (family, model string,
 			return UpstreamOllama, m, nil
 		case "copilot":
 			return UpstreamCopilot, m, nil
+		case "openrouter":
+			return UpstreamOpenRouter, m, nil
 		}
 	}
 
@@ -236,7 +244,7 @@ func splitSpec(provider config.ProviderType, spec string) (family, model string,
 		return UpstreamOllama, spec, nil
 	case config.ProviderDirect:
 		if found {
-			return "", "", fmt.Errorf("unsupported upstream family %q (supports anthropic:, openai:, ollama:, copilot:)", fam)
+			return "", "", fmt.Errorf("unsupported upstream family %q (supports anthropic:, openai:, ollama:, copilot:, openrouter:)", fam)
 		}
 		return UpstreamAnthropic, spec, nil
 	}
@@ -308,8 +316,16 @@ func (r *Resolved) OAuthBetaCEL() string {
 		strings.Join(names, ", "), h, b, h, b, h, h, OAuthBeta, h)
 }
 
-// KeyEnvs lists the env var names passthrough endpoints read their API keys from.
-func (r *Resolved) KeyEnvs() []string { return KeyEnvs(r.Passthrough) }
+// KeyEnvs lists the env var names the gateway reads API keys from: passthrough
+// endpoints, plus OpenRouterKeyEnv when the shared OpenRouter provider is used.
+func (r *Resolved) KeyEnvs() []string {
+	envs := KeyEnvs(r.Passthrough)
+	if r.UsesFamily(UpstreamOpenRouter) && !slices.Contains(envs, OpenRouterKeyEnv) {
+		envs = append(envs, OpenRouterKeyEnv)
+		sort.Strings(envs)
+	}
+	return envs
+}
 
 // UsesFamily reports whether any model is served by the given upstream family.
 func (r *Resolved) UsesFamily(family string) bool {

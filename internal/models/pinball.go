@@ -270,9 +270,9 @@ func (r *Resolved) resolveExtraModels(entries []PoolEntry) ([]Model, error) {
 			}
 		}
 		switch fam {
-		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama:
+		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama, UpstreamOpenRouter:
 		default:
-			return nil, fmt.Errorf("models.yaml: pinball.models.%s: unknown provider %q (want copilot, openai, anthropic or ollama)", e.Name, fam)
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: unknown provider %q (want copilot, openai, anthropic, ollama or openrouter)", e.Name, fam)
 		}
 		up := e.Model
 		if up == "" {

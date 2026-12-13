@@ -152,6 +152,12 @@ llm:
       params:
         apiKey: "$ANTHROPIC_API_KEY"
 {{- end }}
+{{- if .Models.UsesFamily "openrouter" }}
+    - name: openrouter-direct
+      provider: openrouter
+      params:
+        apiKey: "$OPENROUTER_API_KEY"
+{{- end }}
 
 {{- if .Models.Images }}
     # Image models: agentgateway's native Copilot provider exchanges GH_COPILOT_TOKEN itself.
@@ -220,19 +226,29 @@ llm:
       finalTransformation:
         reasoning_effort: 'extauthz.reasoning_effort'
 {{- end }}
-{{- define "lightClampOpenAI" }}
+{{- define "clampEffort" }}
         reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'
-        max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
-        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampOpenAINorm" }}
+{{- define "clampEffortNorm" }}
         reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
+{{- end }}
+{{- define "clampCompletionTokens" }}
         max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+{{- end }}
+{{- define "clampMaxTokens" }}
         max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampAnthropic" }}
+{{- define "clampThinking" }}
         thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'
-        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
+{{- define "lightClampOpenAI" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampOpenAINorm" }}{{ template "clampEffortNorm" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampAnthropic" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- /* OpenRouter takes the client's own format: clamp both Messages and chat completions keys. */}}
+{{- define "lightClampOpenRouter" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ end }}
+{{- /* cacheDefault: OpenRouter automatic caching, only when the request has no breakpoint anywhere. */}}
+{{- define "cacheDefault" }}
+        cache_control: 'toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
 {{- end }}
 {{- define "copilotSystem" }}
       finalTransformation:
@@ -243,6 +259,8 @@ llm:
      then the light-tier clamp and Pinball's normalized reasoning effort. */}}
 {{- define "transforms" }}
 {{- if eq .Family "copilot" }}{{ template "copilotSystem" }}{{ if .Light }}{{ if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if .Norm }}{{ template "effortKey" }}{{ end }}
+{{- else if eq .Family "openrouter" }}{{ if or .Light .CacheDefault }}
+      finalTransformation:{{ if .Light }}{{ template "lightClampOpenRouter" }}{{ end }}{{ if .CacheDefault }}{{ template "cacheDefault" }}{{ end }}{{ end }}
 {{- else if .Light }}
       finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
 {{- else if .Norm }}{{ template "effortOnly" }}{{ end }}

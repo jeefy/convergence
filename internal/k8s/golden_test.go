@@ -49,6 +49,19 @@ pinball:
       provider: openai
 `
 
+// goldenOpenRouterFile serves a tier, a pool model and two passthroughs from
+// OpenRouter: the shared provider and a custom base URL.
+const goldenOpenRouterFile = `copilot:
+  claude-haiku-5.5: openrouter:anthropic/claude-haiku-5.5
+pinball:
+  normalize_reasoning_effort: true
+  models:
+    neon: {tier: heavy, provider: openrouter, model: google/gemini-4-neon}
+passthrough:
+  or-sonnet: {provider: openrouter, model: anthropic/claude-sonnet-5.5}
+  or-stub: {provider: openrouter, model: anthropic/claude-opus-5.5, base_url: 'http://stub:8080/v1'}
+`
+
 // TestGoldenConfig pins the agentgateway config (Secret agentgateway-config)
 // byte for byte, so template refactors prove they change nothing. Regenerate
 // after an intended change with: go test ./internal/k8s -run TestGolden -update
@@ -84,6 +97,12 @@ func TestGoldenConfig(t *testing.T) {
 				Namespace: "convergence", Provider: "direct", OpenAIKey: "sk-test-openai", AnthropicKey: "sk-ant-test", StandinSalt: goldenSalt,
 				SystemPrompt: prompts.Settings{Enabled: true}, RequestLogDB: "postgres://db/x",
 				ModelsFile: modelsFile(t, goldenLightOpenAIFile),
+			}
+		},
+		"openrouter": func() *ClusterOptions {
+			return &ClusterOptions{
+				Namespace: "convergence", Provider: "copilot", CopilotToken: "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789", StandinSalt: goldenSalt,
+				ModelsFile: modelsFile(t, goldenOpenRouterFile),
 			}
 		},
 	} {

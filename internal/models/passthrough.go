@@ -15,7 +15,7 @@ import (
 // (The block cannot be called `direct:`: that is the provider override key.)
 type Passthrough struct {
 	Name     string
-	Provider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama
+	Provider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama | UpstreamOpenRouter
 	Model    string
 	// BaseURL/KeyEnv are optional: a custom endpoint (e.g. Ollama Cloud) and the
 	// NAME of the env var holding its API key (never the key itself).
@@ -77,9 +77,9 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 			return nil, fmt.Errorf("models.yaml: passthrough: name %q collides with a pinball model name", name)
 		}
 		switch e.Provider {
-		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama:
+		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama, UpstreamOpenRouter:
 		default:
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: unknown provider %q (want copilot, openai, anthropic or ollama)", name, e.Provider)
+			return nil, fmt.Errorf("models.yaml: passthrough.%s: unknown provider %q (want copilot, openai, anthropic, ollama or openrouter)", name, e.Provider)
 		}
 		if strings.TrimSpace(e.Model) == "" {
 			return nil, fmt.Errorf("models.yaml: passthrough.%s: empty model", name)
@@ -104,6 +104,9 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 		}
 		if (p.BaseURL != "" || p.KeyEnv != "") && p.Provider == UpstreamCopilot {
 			return nil, fmt.Errorf("models.yaml: passthrough.%s: base_url/api_key_env are not supported for provider copilot", name)
+		}
+		if p.Provider == UpstreamOpenRouter && p.BaseURL != "" && p.KeyEnv == "" {
+			p.KeyEnv = OpenRouterKeyEnv // a custom OpenRouter base URL still needs the key
 		}
 		out = append(out, p)
 	}

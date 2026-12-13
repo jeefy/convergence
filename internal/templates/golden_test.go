@@ -47,6 +47,19 @@ pinball:
       provider: openai
 `
 
+// goldenOpenRouter serves a tier, a pool model and two passthroughs from
+// OpenRouter: the shared provider and a custom base URL.
+const goldenOpenRouter = `copilot:
+  claude-haiku-5.5: openrouter:anthropic/claude-haiku-5.5
+pinball:
+  normalize_reasoning_effort: true
+  models:
+    neon: {tier: heavy, provider: openrouter, model: google/gemini-4-neon}
+passthrough:
+  or-sonnet: {provider: openrouter, model: anthropic/claude-sonnet-5.5}
+  or-stub: {provider: openrouter, model: anthropic/claude-opus-5.5, base_url: 'http://stub:8080/v1'}
+`
+
 type goldenCase struct {
 	name   string
 	models string // models.yaml content ("" = no file)
@@ -69,6 +82,7 @@ var goldenCases = []goldenCase{
 		c.RequestLogDB = "postgres://db/x"
 		c.SystemPrompt = prompts.Settings{Enabled: true}
 	}},
+	{name: "openrouter", models: goldenOpenRouter, mutate: func(c *config.Config) { c.Provider = config.ProviderCopilot }},
 }
 
 // TestGoldenAgentgateway pins the rendered agentgateway.yaml byte for byte, so
