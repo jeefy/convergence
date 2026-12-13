@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Light-tier Pinball models (`pinball-<light>`) now clamp output and reasoning tokens at the gateway (`max_tokens`/`max_completion_tokens` capped at `4096`, client-supplied `reasoning_effort` capped to `low` on OpenAI/Copilot/Ollama unless overridden by `normalize_reasoning_effort`, and Anthropic `thinking.budget_tokens` capped at `1024`) to stop short utility calls (such as session titlers) from burning reasoning tokens.
 - Bump pinned agentgateway image to `v1.8.1` (`cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695`). With the request log enabled, its first start migrates the schema (new token and latency columns, backfilled for existing rows) before it accepts requests, and an older agentgateway then refuses to start against that database: upgrade gateways that share one request-log database together. The Kubernetes agentgateway Deployment gets a `startupProbe` (TCP `:3000`, up to 10 minutes) so a slow migration is not killed by the liveness probe. See "Upgrades" in `docs/insights.md`.
 
+### Fixed
+
+- Podman 6: `start` on a running stack and `upgrade` failed with `cannot index slice/array with type string`, and `status` fell back to HTTP probes, because Podman 6 made the `ps` template's `Labels` field a string. The running-services check now parses `podman ps --format json`, which has the same `Labels` map on Podman 4.9 (Ubuntu 24.04) through 6.2. Covered by unit tests and the `upgrade` step of `tests/test_e2e_local.sh`.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added

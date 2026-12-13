@@ -13,10 +13,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"text/template"
 	"time"
 )
 
@@ -24,6 +24,13 @@ const script = `#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
 [ -n "$FAKE_PROVIDER_LOG" ] && echo "$PODMAN_COMPOSE_PROVIDER" >> "$FAKE_PROVIDER_LOG"
 [ -n "$FAKE_FAIL" ] && case "$*" in *"$FAKE_FAIL"*) echo boom >&2; exit 3;; esac
+case "$*" in ps\ *"--format json"*)
+  [ -n "$FAKE_WARNING" ] && echo "$FAKE_WARNING" >&2
+  sep=; printf '['
+  for s in $FAKE_RUNNING; do printf '%s{"Names":["cvg-%s-1"],"Labels":{"com.docker.compose.service":"%s"}}' "$sep" "$s" "$s"; sep=,; done
+  echo ']'
+  exit 0;;
+esac
 case "$*" in ps\ *|*" ps "*)
   [ -n "$FAKE_WARNING" ] && echo "$FAKE_WARNING" >&2
   for s in $FAKE_RUNNING; do echo "$s"; done
@@ -351,7 +358,7 @@ func TestRunningServices(t *testing.T) {
 			if name == "podman" {
 				want = "ps --filter label=com.docker.compose.project.config_files=" +
 					filepath.Join(dir, "docker-compose.yaml") +
-					` --filter status=running --format {{index .Labels "com.docker.compose.service"}}`
+					` --filter status=running --format json`
 			}
 			if got := strings.TrimSpace(logOf(t)); got != want {
 				t.Fatalf("command = %q, want %q", got, want)
@@ -377,33 +384,31 @@ func TestRunningServices(t *testing.T) {
 	}
 }
 
-func TestPodmanServiceFormatWithoutLabelHelper(t *testing.T) {
-	fakeBins(t, "podman")
-	e, err := DetectEngine("podman")
+// No podman ps template works on every supported release: 4.x has no Label
+// helper and 6.x shadows the Labels map with a string, so read the JSON.
+func TestPodmanServicesFromJSON(t *testing.T) {
+	// Shape of `podman ps --format json` (Labels is a map in 4.9 through 6.2).
+	out := `[
+  {"Id": "1f2e", "Names": ["cvg-pinball-1"], "State": "running",
+   "Labels": {"com.docker.compose.project": "cvg", "com.docker.compose.service": "pinball"}},
+  {"Id": "3a4b", "Names": ["cvg-agentgateway-1"], "State": "running",
+   "Labels": {"com.docker.compose.service": "agentgateway", "io.podman.compose.version": "1.6.0"}},
+  {"Id": "5c6d", "Names": ["unlabeled"], "State": "running", "Labels": null}
+]
+`
+	got, err := podmanServices([]byte(out))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RunningServices(t.Context(), t.TempDir()); err != nil {
-		t.Fatal(err)
+	if want := []string{"pinball", "agentgateway"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
-	_, format, found := strings.Cut(strings.TrimSpace(logOf(t)), " --format ")
-	if !found {
-		t.Fatal("missing podman ps format")
+	if got, err := podmanServices([]byte("[]\n")); err != nil || len(got) != 0 {
+		t.Fatalf("no containers: got %v %v", got, err)
 	}
-	tmpl, err := template.New("podman ps").Parse(format)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Older Podman exposes the Labels map without a Label helper method.
-	row := struct{ Labels map[string]string }{
-		Labels: map[string]string{"com.docker.compose.service": "pinball"},
-	}
-	var out strings.Builder
-	if err := tmpl.Execute(&out, row); err != nil {
-		t.Fatalf("format must work without a Label helper: %v", err)
-	}
-	if out.String() != "pinball" {
-		t.Fatalf("got service %q, want pinball", out.String())
+	// What a Go template over podman 6's Labels string prints.
+	if _, err := podmanServices([]byte("PODMAN_SYSTEMD_UNIT=x.service,io.buildah.version=1.43.2\n")); err == nil {
+		t.Fatal("expected an error for output that is not JSON")
 	}
 }
 

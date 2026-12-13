@@ -56,6 +56,8 @@ Spans use `service.name=convergence` and carry agentgateway's `gen_ai.*` attribu
 
 **Podman rootless errors.** Check that `podman info` works. Docker Compose and OpenShell need Podman's user API socket (`systemctl --user enable --now podman.socket`); `podman-compose` does not. SELinux denials on mounted config files are handled with the `z` volume label; if you edited the compose file by hand, re-run `convergence init`.
 
+**`podman ps failed: ... cannot index slice/array with type string`.** Older Convergence builds hit this on Podman 6 during `start` (stack already running) and `upgrade`. Upgrade Convergence; the check now reads `podman ps --format json`.
+
 **Podman reports `nft` JSON support is not compiled in.** Netavark needs an `nft` binary with JSON support. On Linux, a Homebrew `nftables` can shadow the system binary without providing it. Check `command -v nft`; if it points to Homebrew and a suitable system `nft` exists, `brew unlink nftables` and retry `convergence start` (`brew link nftables` undoes it; other programs using Homebrew's `nft` are affected too).
 
 **OpenShell cannot connect to the Podman API socket.** Check `podman info --format '{{.Host.RemoteSocket.Path}}'` and enable the local socket. A remote socket path must also be reachable by the local compose engine.

@@ -41,7 +41,7 @@ Anthropic Messages requests (`/v1/messages`) are translated by agentgateway, so 
 
 Docker uses its compose plugin. Podman uses `podman compose`, which delegates to the provider selected by `compose_provider` in `config.yaml`: `docker-compose` (needs the Podman API socket) or `podman-compose` (talks to Podman directly). Empty or `auto` leaves the choice to Podman (`PODMAN_COMPOSE_PROVIDER`, `containers.conf`). `doctor` probes the configured provider.
 
-Before `start`, Convergence lists the stack's running services (Docker: `compose ps`; Podman: `podman ps` filtered by the compose project labels) so its own published ports are not reported as conflicts. On Linux with netavark it also checks that `nft` has JSON support.
+Before `start`, Convergence lists the stack's running services (Docker: `compose ps`; Podman: `podman ps --format json` filtered by the compose project labels) so its own published ports are not reported as conflicts. On Linux with netavark it also checks that `nft` has JSON support.
 
 With the OpenShell sandbox, `start` discovers the engine's API socket, mounts it at `/var/run/docker.sock` in the OpenShell gateway container and selects the matching OpenShell driver. On Linux with Podman that container runs with `label=disable` so it can reach the socket; the other services keep their SELinux labels. Whoever holds the socket controls all of the user's containers.
 
