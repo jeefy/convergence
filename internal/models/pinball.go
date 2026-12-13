@@ -250,6 +250,9 @@ func (r *Resolved) resolveExtraModels(entries []PoolEntry) ([]Model, error) {
 		if reserved[e.Name] || strings.HasPrefix(e.Name, "pinball-") {
 			return nil, fmt.Errorf("models.yaml: pinball.models.%s: collides with a pinball model name", e.Name)
 		}
+		if strings.HasPrefix(e.Name, failoverPrefix) {
+			return nil, fmt.Errorf("models.yaml: pinball.models.%s: uses the reserved %s prefix", e.Name, failoverPrefix)
+		}
 		if existing[e.Name] {
 			return nil, fmt.Errorf("models.yaml: pinball.models.%s: already in the default pool", e.Name)
 		}

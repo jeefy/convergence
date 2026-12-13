@@ -76,38 +76,14 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 		if reserved[name] || strings.HasPrefix(name, "pinball-") {
 			return nil, fmt.Errorf("models.yaml: passthrough: name %q collides with a pinball model name", name)
 		}
-		switch e.Provider {
-		case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama, UpstreamOpenRouter:
-		default:
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: unknown provider %q (want copilot, openai, anthropic, ollama or openrouter)", name, e.Provider)
+		if strings.HasPrefix(name, failoverPrefix) {
+			return nil, fmt.Errorf("models.yaml: passthrough: name %q uses the reserved %s prefix", name, failoverPrefix)
 		}
-		if strings.TrimSpace(e.Model) == "" {
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: empty model", name)
+		p, err := checkEntry("passthrough."+name, e)
+		if err != nil {
+			return nil, err
 		}
-		p := Passthrough{Name: name, Provider: e.Provider, Model: strings.TrimSpace(e.Model), BaseURL: strings.TrimSpace(e.BaseURL), KeyEnv: strings.TrimSpace(e.KeyEnv), Auth: strings.TrimSpace(e.Auth)}
-		switch p.Auth {
-		case "":
-		case AuthOAuth:
-			if p.Provider != UpstreamAnthropic || p.KeyEnv == "" {
-				return nil, fmt.Errorf("models.yaml: passthrough.%s: auth: oauth needs provider anthropic and api_key_env", name)
-			}
-		default:
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: unknown auth %q (want oauth)", name, p.Auth)
-		}
-		if p.BaseURL != "" {
-			if u, err := url.Parse(p.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return nil, fmt.Errorf("models.yaml: passthrough.%s: base_url %q must be an http(s) URL", name, p.BaseURL)
-			}
-		}
-		if p.KeyEnv != "" && (!envName.MatchString(p.KeyEnv) || reservedEnv[p.KeyEnv]) {
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: api_key_env %q must be an env var NAME (not the key) and not one of STANDIN_SALT, GH_TOKEN, OPENAI_API_KEY, ANTHROPIC_API_KEY", name, p.KeyEnv)
-		}
-		if (p.BaseURL != "" || p.KeyEnv != "") && p.Provider == UpstreamCopilot {
-			return nil, fmt.Errorf("models.yaml: passthrough.%s: base_url/api_key_env are not supported for provider copilot", name)
-		}
-		if p.Provider == UpstreamOpenRouter && p.BaseURL != "" && p.KeyEnv == "" {
-			p.KeyEnv = OpenRouterKeyEnv // a custom OpenRouter base URL still needs the key
-		}
+		p.Name = name
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -125,6 +101,44 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 		p.Endpoint = seen[k]
 	}
 	return out, nil
+}
+
+// checkEntry validates one upstream entry (a passthrough entry or a failover
+// step); where names it in errors, e.g. "passthrough.glm-5.2".
+func checkEntry(where string, e passthroughEntry) (Passthrough, error) {
+	switch e.Provider {
+	case UpstreamCopilot, UpstreamOpenAI, UpstreamAnthropic, UpstreamOllama, UpstreamOpenRouter:
+	default:
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: unknown provider %q (want copilot, openai, anthropic, ollama or openrouter)", where, e.Provider)
+	}
+	if strings.TrimSpace(e.Model) == "" {
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: empty model", where)
+	}
+	p := Passthrough{Provider: e.Provider, Model: strings.TrimSpace(e.Model), BaseURL: strings.TrimSpace(e.BaseURL), KeyEnv: strings.TrimSpace(e.KeyEnv), Auth: strings.TrimSpace(e.Auth)}
+	switch p.Auth {
+	case "":
+	case AuthOAuth:
+		if p.Provider != UpstreamAnthropic || p.KeyEnv == "" {
+			return Passthrough{}, fmt.Errorf("models.yaml: %s: auth: oauth needs provider anthropic and api_key_env", where)
+		}
+	default:
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: unknown auth %q (want oauth)", where, p.Auth)
+	}
+	if p.BaseURL != "" {
+		if u, err := url.Parse(p.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Passthrough{}, fmt.Errorf("models.yaml: %s: base_url %q must be an http(s) URL", where, p.BaseURL)
+		}
+	}
+	if p.KeyEnv != "" && (!envName.MatchString(p.KeyEnv) || reservedEnv[p.KeyEnv]) {
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: api_key_env %q must be an env var NAME (not the key) and not one of STANDIN_SALT, GH_TOKEN, OPENAI_API_KEY, ANTHROPIC_API_KEY", where, p.KeyEnv)
+	}
+	if (p.BaseURL != "" || p.KeyEnv != "") && p.Provider == UpstreamCopilot {
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: base_url/api_key_env are not supported for provider copilot", where)
+	}
+	if p.Provider == UpstreamOpenRouter && p.BaseURL != "" && p.KeyEnv == "" {
+		p.KeyEnv = OpenRouterKeyEnv // a custom OpenRouter base URL still needs the key
+	}
+	return p, nil
 }
 
 // Endpoints returns one passthrough per distinct custom endpoint (provider block to render).

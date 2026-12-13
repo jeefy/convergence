@@ -25,6 +25,7 @@ func ParseOverrides(data []byte) (Overrides, error) {
 	delete(raw, "pinball")     // handled by ParsePinball
 	delete(raw, "passthrough") // handled by ParsePassthrough
 	delete(raw, "images")      // handled by ParseImages
+	delete(raw, "failover")    // handled by ParseFailover
 	o := Overrides{}
 	for k, n := range raw {
 		var m map[string]string
