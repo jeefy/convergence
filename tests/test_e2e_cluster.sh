@@ -159,6 +159,19 @@ EOF
   done
   kubectl -n "${NAMESPACE}" wait --for=condition=Ready pod --all --timeout=300s
 
+  echo "==> agentgateway startupProbe and request-log migrations..."
+  SP="$(kubectl -n "${NAMESPACE}" get deployment agentgateway \
+    -o jsonpath='{.spec.template.spec.containers[0].startupProbe.tcpSocket.port} {.spec.template.spec.containers[0].startupProbe.failureThreshold}')"
+  if [ "${SP}" != "3000 120" ]; then
+    echo "ERROR: agentgateway startupProbe is '${SP}', want '3000 120'"
+    exit 1
+  fi
+  AGW_LOGS="$(kubectl -n "${NAMESPACE}" logs deployment/agentgateway)"
+  if ! grep -q 'request log database schema is ready' <<<"${AGW_LOGS}"; then
+    echo "ERROR: agentgateway did not report the request-log schema ready"
+    exit 1
+  fi
+
   echo "==> Checking 'convergence cluster status'..."
   "$BIN" cluster status --namespace="${NAMESPACE}"
 

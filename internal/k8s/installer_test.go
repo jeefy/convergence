@@ -35,7 +35,7 @@ func TestRenderManifestsCopilot(t *testing.T) {
 	if !strings.Contains(manifests, "stand-in.convergence-test.svc.cluster.local:9101") {
 		t.Errorf("manifests missing stand-in extProc")
 	}
-	if !strings.Contains(manifests, "image: cr.agentgateway.dev/agentgateway:v1.6.0") {
+	if !strings.Contains(manifests, "image: cr.agentgateway.dev/agentgateway:v1.8.1") {
 		t.Errorf("manifests missing agentgateway image")
 	}
 }
@@ -289,6 +289,40 @@ func TestAgentgatewayUsesLongFileFlag(t *testing.T) {
 	if !strings.Contains(out, `args: ["--file", "/etc/agentgateway/config.yaml"]`) {
 		t.Error("agentgateway must be started with --file; with -f it exits: configuration is required when running in Kubernetes")
 	}
+}
+
+// agentgateway migrates the request-log schema before it binds :3000 (v1.8
+// backfills every existing row), so liveness must wait for a startupProbe.
+func TestAgentgatewayStartupProbeCoversMigrations(t *testing.T) {
+	for _, d := range renderDocs(t, &ClusterOptions{Namespace: "x", Provider: "copilot"}) {
+		meta, _ := d["metadata"].(map[string]any)
+		if d["kind"] != "Deployment" || meta["name"] != "agentgateway" {
+			continue
+		}
+		spec, _ := d["spec"].(map[string]any)
+		tmpl, _ := spec["template"].(map[string]any)
+		podSpec, _ := tmpl["spec"].(map[string]any)
+		containers, _ := podSpec["containers"].([]any)
+		if len(containers) == 0 {
+			t.Fatal("agentgateway Deployment has no containers")
+		}
+		c, _ := containers[0].(map[string]any)
+		probe, ok := c["startupProbe"].(map[string]any)
+		if !ok {
+			t.Fatal("agentgateway container has no startupProbe")
+		}
+		tcp, _ := probe["tcpSocket"].(map[string]any)
+		if tcp["port"] != 3000 {
+			t.Errorf("startupProbe tcpSocket port = %v, want 3000", tcp["port"])
+		}
+		period, _ := probe["periodSeconds"].(int)
+		failures, _ := probe["failureThreshold"].(int)
+		if period*failures < 600 {
+			t.Errorf("startupProbe allows %ds (periodSeconds %d x failureThreshold %d), want at least 600s", period*failures, period, failures)
+		}
+		return
+	}
+	t.Fatal("agentgateway Deployment not found")
 }
 
 func TestClusterCustomImageOverrides(t *testing.T) {

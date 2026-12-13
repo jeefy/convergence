@@ -291,7 +291,7 @@ const OAuthBeta = "oauth-2025-04-20"
 // client's own betas (Claude Code sends e.g. claude-code-*, interleaved-thinking-*);
 // a fixed provider requestHeaders value would replace them. For other models it
 // evaluates to the client's header, and fails when that is absent, which leaves
-// the header unset (verified against agentgateway v1.6.0). "" without oauth entries.
+// the header unset (verified against agentgateway v1.8.1). "" without oauth entries.
 func (r *Resolved) OAuthBetaCEL() string {
 	var names []string
 	for _, p := range r.Passthrough {

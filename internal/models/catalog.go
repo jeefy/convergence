@@ -6,7 +6,7 @@ import (
 )
 
 // CatalogRate is USD per 1M tokens for agentgateway's inline modelCatalog.
-// Values are formatted as decimal strings because agentgateway v1.6.0 requires
+// Values are formatted as decimal strings because agentgateway v1.8.1 requires
 // string money fields.
 type CatalogRate struct {
 	Input      string
@@ -29,8 +29,9 @@ type CatalogProvider struct {
 }
 
 // knownCatalogRates holds notional list-price rates (USD per 1M tokens) for
-// models agentgateway v1.6.0's built-in catalog lacks (e.g. Claude 5.x,
-// Gemini 4.x, Copilot-proxied names). Rates are estimates aligned with
+// configured models. agentgateway (v1.8.1) applies the inline modelCatalog as
+// an overlay on its built-in catalog, so these rates replace built-in ones for
+// the same provider and model. Rates are estimates aligned with
 // internal/insights/cost.go and carrier's inline modelCatalog.
 var knownCatalogRates = map[string]CatalogRate{
 	"claude-haiku-5.5":           {Input: "1.00", Output: "5.00", CacheRead: "0.10", CacheWrite: "1.25"},

@@ -450,6 +450,13 @@ spec:
               name: http
             - containerPort: 15020
               name: stats
+          # Request-log schema migrations run before :3000 binds (v1.8 backfills
+          # every existing row, minutes on a large log). Readiness and liveness
+          # start only after this passes, so allow 10 minutes.
+          startupProbe:
+            tcpSocket: {port: 3000}
+            periodSeconds: 5
+            failureThreshold: 120
           readinessProbe:
             tcpSocket: {port: 3000}
             initialDelaySeconds: 3
