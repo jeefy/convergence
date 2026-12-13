@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Copilot `finalTransformation` on `messages` (compose and Kubernetes) now preserves or defaults `copilot_cache_control: {"type": "ephemeral"}` on the leading `system`/`developer` message and demotes mid-conversation `system`/`developer` messages to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate conversation KV cache.
 - Light-tier Pinball models (`pinball-<light>`) now clamp output and reasoning tokens at the gateway (`max_tokens`/`max_completion_tokens` capped at `4096`, client-supplied `reasoning_effort` capped to `low` on OpenAI/Copilot/Ollama unless overridden by `normalize_reasoning_effort`, and Anthropic `thinking.budget_tokens` capped at `1024`) to stop short utility calls (such as session titlers) from burning reasoning tokens.
+- Bump pinned agentgateway image to `v1.8.1` (`cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695`). With the request log enabled, its first start migrates the schema (new token and latency columns, backfilled for existing rows) before it accepts requests, and an older agentgateway then refuses to start against that database: upgrade gateways that share one request-log database together. The Kubernetes agentgateway Deployment gets a `startupProbe` (TCP `:3000`, up to 10 minutes) so a slow migration is not killed by the liveness probe. See "Upgrades" in `docs/insights.md`.
 
 ## [0.7.0] - 2026-12-07
 
