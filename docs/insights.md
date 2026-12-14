@@ -5,7 +5,11 @@
 `convergence insights` reads agentgateway's Postgres request log over a window (`--since 1d|7d|30d`, default `7d`) and reports:
 
 - request counts, input and output tokens, average latency, per-model breakdown and tier distribution;
-- estimated cost in total and per tier, and the estimated saving versus pricing the same tokens on one reference model (`--reference-model`, default the heavy-tier model). Prices come from Pinball's optimizer catalog, not from invoices; rows without a price are excluded and counted ("N of M rows priced");
+- estimated cost in total, per tier and per provider, and the estimated saving versus pricing the same tokens on one reference model (`--reference-model`, default the heavy-tier model):
+  - each row's cost is the one the gateway logged, priced from agentgateway's model catalog plus the rates Convergence renders into its config, not from invoices; rows without a cost are excluded and counted ("N of M rows priced");
+  - the reference model is priced from Pinball's optimizer catalog;
+  - per provider uses the request log's provider name, or `default` when it is empty, and shows how many of that provider's rows were priced ("N of M rows priced"); in `--json` these are `cost.cost_by_provider` and `cost.priced_rows_by_provider`;
+  - a request that a failover step served is priced as the step's model (OpenRouter's list prices for the OpenRouter models in the catalog, 0 for every `ollama` step, remote ones included);
 - with `--budget-usd N`, the spend in the window as a share of `N` and the highest of the 50/75/90/100% marks reached (informational: nothing is blocked or rerouted). `--since month` covers the current calendar month, so a daily job can alert on the exit text or the `cost.budget` JSON field;
 - patterns worth a look: large prompts with tiny completions, heavy-tier picks for simple requests, rapid duplicate retries, high error rates;
 - with `--coach`, recommendations generated from those patterns through the gateway itself (`POST /v1/chat/completions`, model `auto`).

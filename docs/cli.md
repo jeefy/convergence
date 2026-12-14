@@ -13,14 +13,14 @@ Flags listed here are the common ones; `convergence <command> --help` is the ful
 | `status [--json]` | Container state and health probe per service; exits non-zero if a service is down. |
 | `doctor [--e2e] [--json] [--timeout D]` | Self-checks; see [Status and doctor](operations.md#status-and-doctor). |
 | `logs [-f] [service]` | Logs for all services or one of `agentgateway`, `stand-in`, `pinball`, `copilot-api`. |
-| `models` / `models init` | Show the tier to upstream mapping / write a starter `~/.convergence/models.yaml`. |
-| `stats [--json] [--watch] [--interval N]` | Request counts, tokens, latency quantiles, tier decisions and redactions from Prometheus metrics. |
+| `models` / `models init` | Show the tier to upstream mapping and any failover chains / write a starter `~/.convergence/models.yaml`. |
+| `stats [--json] [--watch] [--interval N]` | Request counts, retries, tokens (also by provider), latency quantiles, tier decisions and redactions from Prometheus metrics. |
 | `insights [--since 1d\|7d\|30d] [--coach] [--json]` | Usage, estimated cost and prompt patterns from agentgateway's request log; see [Insights](insights.md#insights). |
 | `config list` / `config <client> [--dry-run] [--gateway-url URL]` / `config <client> restore [--force]` | See [Client configuration](clients.md). |
 | `sandbox list` / `sandbox status [--json]` | Supported sandbox runtimes / status of the configured one. |
 | `sandbox run [-v\|--mount path] <agent> [args...]` | Run an agent inside the configured sandbox with inference routed through the gateway. |
 | `skills build` / `skills scan [path...] [--llm] [--model M] [--build] [--no-save]` | Build the SkillSpector image / scan installed agent skills (`--build` builds the image if missing, `--no-save` skips updating the cached result); see [Skill scanning](skills.md). |
-| `cluster install [--namespace NS] [--provider copilot\|direct] [--models-file F] [--fail-open] [--discover-models] [--dry-run] ...` | Apply manifests to the current kube context; `--dry-run` prints them. Omitted secrets (Copilot token, Stand-In salt, Postgres password) are reused from a previous install in the namespace. |
+| `cluster install [--namespace NS] [--provider copilot\|direct] [--models-file F] [--fail-open] [--discover-models] [--dry-run] ...` | Apply manifests to the current kube context; `--dry-run` prints them. Omitted secrets (Copilot token, Stand-In salt, Postgres password) are reused from a previous install in the namespace. Before applying, checks that the passthrough Secret (`--passthrough-secret`) has a non-empty value for every key the models read. |
 | `cluster status` / `cluster logs [-f] [--tail N] [service]` / `cluster uninstall [--yes]` | Rollout and pod health / pod logs / delete the resources. |
 | `cluster backup --out DIR` / `cluster restore --from FILE [--yes]` | See [Backup and restore](insights.md#backup-and-restore). |
 | `optimize --db-dsn DSN [--dry-run] [--check-revert]` | **Experimental.** Run the Pinball optimizer against a request-log database. `--check-revert` checks whether a recent re-ranking regressed and reverts it. |
