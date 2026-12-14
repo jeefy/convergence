@@ -138,7 +138,13 @@ func TestNoCommandOverridesEntrypoint(t *testing.T) {
 
 func cfgData(t *testing.T, opts *ClusterOptions) string {
 	t.Helper()
-	for _, d := range renderDocs(t, opts) {
+	return configOf(t, renderDocs(t, opts))
+}
+
+// configOf returns the agentgateway config.yaml of rendered manifests.
+func configOf(t *testing.T, docs []map[string]any) string {
+	t.Helper()
+	for _, d := range docs {
 		if d["kind"] == "Secret" {
 			if sd, ok := d["stringData"].(map[string]any); ok {
 				if c, ok := sd["config.yaml"].(string); ok {
@@ -592,6 +598,17 @@ func TestModelsFilePassthroughEndpoint(t *testing.T) {
 	}
 	if _, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "direct", ModelsFile: pm, AnthropicKey: "k"}); err == nil {
 		t.Error("copilot pinball.models entry must fail when cluster provider is direct")
+	}
+	// A pool model has no base_url, so an ollama one is rejected, whether it
+	// comes from pinball.models or from a tier mapping.
+	for y, name := range map[string]string{
+		"pinball:\n  models:\n    qwen: {tier: heavy, provider: ollama, model: qwen4}\n": "qwen",
+		"copilot:\n  claude-haiku-5.5: ollama:qwen4\n":                                   "claude-haiku-5.5",
+	} {
+		_, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot", ModelsFile: modelsFile(t, y)})
+		if want := "models.yaml: pinball model " + name + ": provider ollama is not available on this cluster install"; err == nil || err.Error() != want {
+			t.Errorf("ollama pool model: err = %v, want %q", err, want)
+		}
 	}
 }
 

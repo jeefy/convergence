@@ -42,8 +42,8 @@ passthrough:
 images: [gpt-image-2]
 `
 
-// goldenLightOpenAIFile puts an OpenAI model on the light tier and adds a pool
-// model with its own provider.
+// goldenLightOpenAIFile puts an OpenAI model on the light tier, turns on
+// normalized reasoning effort and adds a pool model with its own provider.
 const goldenLightOpenAIFile = `direct:
   claude-haiku-5.5: openai:gpt-x-mini
 pinball:
@@ -157,10 +157,12 @@ func TestGoldenEnvReferencesAreSet(t *testing.T) {
 	ref := regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 	for name, opts := range goldenOptions(t) {
 		t.Run(name, func(t *testing.T) {
-			o := opts()
-			cfg := cfgData(t, o)
+			// One render: a second RenderManifests of the same options fails
+			// once a scenario sets RequestLogPostgres.
+			docs := renderDocs(t, opts())
+			cfg := configOf(t, docs)
 			env := map[string]bool{}
-			for _, n := range gatewayEnv(t, renderDocs(t, o)) {
+			for _, n := range gatewayEnv(t, docs) {
 				env[n] = true
 			}
 			for _, m := range ref.FindAllStringSubmatch(cfg, -1) {

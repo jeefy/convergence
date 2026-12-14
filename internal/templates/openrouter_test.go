@@ -22,7 +22,14 @@ func TestOpenRouterKeyReachesGatewayEnvOnly(t *testing.T) {
 	if err := RenderAssets(cfg, dir); err != nil {
 		t.Fatal(err)
 	}
-	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(dir, f)); return string(b) }
+	read := func(f string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
 	ag, comp, env := read("agentgateway.yaml"), read("docker-compose.yaml"), read(".env")
 	if !strings.Contains(ag, "- name: openrouter-direct\n      provider: openrouter\n      params:\n        apiKey: \"$OPENROUTER_API_KEY\"") {
 		t.Error("agentgateway.yaml must declare openrouter-direct reading the key from env")

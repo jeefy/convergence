@@ -293,6 +293,8 @@ stringData:
 {{- end }}
 {{- end }}
       virtualModels:
+{{- /* The retry precondition from models.(*Resolved).FailoverRetry mirrors this
+     auto routing (Pinball's pick, then the fallback): change them together. */}}
         - name: auto
           routing: &pinball_routing
             conditional:
@@ -526,7 +528,7 @@ spec:
                   key: GH_COPILOT_TOKEN
 {{- end }}
 {{- if .KeyEnvs }}
-          # passthrough api_key_env values come from a Secret you create; never rendered here.
+          # api_key_env and OPENROUTER_API_KEY values come from a Secret you create; never rendered here.
 {{- range .KeyEnvs }}
             - name: {{ . }}
               valueFrom:

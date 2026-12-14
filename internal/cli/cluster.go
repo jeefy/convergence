@@ -226,7 +226,7 @@ func init() {
 	clusterInstallCmd.Flags().Bool("fail-open", false, "If Stand-In is down, let requests through anyway: they then go UNSCRUBBED to the upstream (default: fail closed, reject them)")
 	clusterInstallCmd.Flags().String("openai-base-url", "", "Base URL of an OpenAI-compatible endpoint for provider=direct (testing / self-hosted)")
 	_ = clusterInstallCmd.Flags().MarkHidden("openai-base-url")
-	clusterInstallCmd.Flags().String("passthrough-secret", "convergence-passthrough", "Existing Secret in the namespace whose keys are the passthrough api_key_env names")
+	clusterInstallCmd.Flags().String("passthrough-secret", "convergence-passthrough", "Existing Secret in the namespace holding the keys --models-file needs: each api_key_env (passthrough entries, failover steps) and OPENROUTER_API_KEY for openrouter models")
 	clusterInstallCmd.Flags().Bool("system-prompt", false, "Prepend Convergence's default system prompt (behavioral guardrails) to every chat request (default: off)")
 	clusterInstallCmd.Flags().Bool("discover-models", false, "Let Pinball build its model pool from copilot-api's /v1/models (provider copilot; the static pool stays the fallback and the light/standard/heavy aliases)")
 	clusterInstallCmd.Flags().String("system-prompt-file", "", "File with extra system prompt lines, added after the defaults (needs --system-prompt)")

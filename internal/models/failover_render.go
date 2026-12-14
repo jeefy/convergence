@@ -152,7 +152,8 @@ func (r *Resolved) FailoverVirtualModels() []VirtualModel {
 // FailoverRetry is the retry policy, nil without chains. Retry is global in
 // agentgateway, so the precondition limits it to requests that reach a chain:
 // a chained public name (or a tier alias of one), or auto/pinball when
-// Pinball's pick, or the fallback it leads to, is chained.
+// Pinball's pick, or the fallback it leads to, is chained. The auto/pinball
+// clauses mirror the auto routing in both templates: change them together.
 func (r *Resolved) FailoverRetry() *FailoverRetry {
 	if len(r.Failover) == 0 {
 		return nil

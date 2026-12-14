@@ -1,9 +1,12 @@
 package k8s
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/jeefy/convergence/internal/prompts"
 	"gopkg.in/yaml.v3"
@@ -104,6 +107,57 @@ func TestClusterFailoverKeys(t *testing.T) {
 	plain := &ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok}
 	if _, err := RenderManifests(plain); err != nil || len(plain.PassthroughKeys) != 0 {
 		t.Errorf("no models file: PassthroughKeys = %v, err = %v", plain.PassthroughKeys, err)
+	}
+	// A render that fails sets no keys: the install pre-check runs only on a render it got.
+	broken := &ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: f, StandinPatternsFile: filepath.Join(t.TempDir(), "missing.yaml")}
+	if _, err := RenderManifests(broken); err == nil || broken.PassthroughKeys != nil {
+		t.Errorf("failed render: PassthroughKeys = %v, err = %v; want an error and no keys", broken.PassthroughKeys, err)
+	}
+}
+
+// TestTransformDefinesMatchLocal: the cluster template's defines, from the
+// first to the end of the last, are the local template's. Template actions,
+// comments and blank lines are the same; every other line is indented 4 more
+// spaces for the config Secret. A change to one must reach the other.
+func TestTransformDefinesMatchLocal(t *testing.T) {
+	defines := func(path string) []string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(b)
+		start := strings.Index(s, `{{- define "`)
+		last := strings.LastIndex(s, `{{- define "`)
+		if start < 0 {
+			t.Fatalf("%s: no defines", path)
+		}
+		n := strings.Index(s[last:], "{{- end }}")
+		if n < 0 {
+			t.Fatalf("%s: the last define has no end", path)
+		}
+		// Parsing the block alone catches a nested {{- end }} in the last
+		// define: the block would end there, with that define still open.
+		block := s[start : last+n+len("{{- end }}")]
+		if _, err := template.New(path).Parse(block); err != nil {
+			t.Fatalf("%s: the defines do not parse on their own: %v", path, err)
+		}
+		return strings.Split(block, "\n")
+	}
+	local := defines(filepath.Join("..", "templates", "assets", "agentgateway.yaml.tmpl"))
+	cluster := defines(filepath.Join("assets", "manifests.yaml.tmpl"))
+	if len(local) != len(cluster) {
+		t.Fatalf("%d lines of defines, the local template has %d", len(cluster), len(local))
+	}
+	comment := false
+	for i := range local {
+		want := "    " + local[i]
+		if comment || local[i] == "" || strings.HasPrefix(local[i], "{{") {
+			want = local[i]
+		}
+		comment = (comment || strings.HasPrefix(local[i], "{{- /*")) && !strings.Contains(local[i], "*/}}")
+		if cluster[i] != want {
+			t.Errorf("define line %d:\n%s\nwant:\n%s", i+1, cluster[i], want)
+		}
 	}
 }
 

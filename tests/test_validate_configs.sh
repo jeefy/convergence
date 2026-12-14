@@ -20,6 +20,8 @@ trap 'rm -rf "$WORK"' EXIT
 # cluster install --dry-run reads existing Secrets (the Stand-In salt) with kubectl: give it no cluster
 export KUBECONFIG="$WORK/kubeconfig"
 : >"$KUBECONFIG"
+# inside a pod kubectl would fall back to the in-cluster config
+unset KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
 
 FAKE_GH_TOKEN="ghp_$(printf 'a%.0s' $(seq 36))"
 
@@ -101,6 +103,7 @@ try:
     check(pol == bllm["policies"], "llm.policies: differ from the render without failover (retry aside)")
     check((retry.get("attempts"), retry.get("backoff"), retry.get("codes")) == (2, "200ms", codes),
           f"retry: attempts {retry.get('attempts')}, backoff {retry.get('backoff')}, codes {retry.get('codes')}")
+    check(set(retry) == {"attempts", "backoff", "codes", "precondition"}, f"retry: keys {sorted(retry)}")
     # spec 6.2: a chained public name, or auto/pinball with a chained pick, or with no usable pick and a chained fallback
     pre = retry.get("precondition", "")
     shape = re.sub(r"\[[^\]]*\]", "[]", pre)

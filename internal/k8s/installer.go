@@ -58,9 +58,10 @@ type ClusterOptions struct {
 	ServiceMonitor       bool
 	ServiceMonitorLabels []string
 	MonitoringNamespace  string
-	PassthroughSecret    string // existing Secret whose keys are the passthrough api_key_env names
-	// PassthroughKeys is set by RenderManifests: the PassthroughSecret keys the
-	// rendered gateway reads (passthrough, OpenRouter and failover step keys).
+	PassthroughSecret    string // existing Secret holding the PassthroughKeys
+	// PassthroughKeys is set by a RenderManifests call that succeeds: the
+	// PassthroughSecret keys the rendered gateway reads (passthrough,
+	// OpenRouter and failover step keys).
 	PassthroughKeys []string
 	DryRun          bool
 
@@ -80,6 +81,11 @@ func (o *ClusterOptions) RequestLogEnabled() bool { return o.RequestLogDB != "" 
 
 const minRetention = 24 * time.Hour
 
+// RenderManifests renders the install manifests for opts. It fills defaults
+// into opts (among them RequestLogDB from RequestLogPostgres) and sets
+// PassthroughKeys, so render a ClusterOptions value once: a second render
+// with RequestLogPostgres fails as mutually exclusive with the RequestLogDB
+// the first one set.
 func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err := opts.OTel.Validate(); err != nil {
 		return "", err
@@ -163,7 +169,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	var override *models.Overrides
 	var pinball *models.Pinball
 	var passthrough []models.Passthrough
-	var imagesRaw []byte
+	var modelsRaw []byte
 	if opts.ModelsFile != "" {
 		raw, err := os.ReadFile(opts.ModelsFile)
 		if err != nil {
@@ -174,7 +180,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 			return "", err
 		}
 		override = &o
-		imagesRaw = raw
+		modelsRaw = raw
 		if pinball, err = models.ParsePinball(raw); err != nil {
 			return "", err
 		}
@@ -187,14 +193,14 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	res.Passthrough = passthrough
-	if res.Images, err = models.ParseImages(imagesRaw); err != nil {
+	if res.Images, err = models.ParseImages(modelsRaw); err != nil {
 		return "", err
 	}
 	if len(res.Images) > 0 && opts.Provider != "copilot" {
 		return "", fmt.Errorf("models.yaml: images needs --provider copilot")
 	}
 	for _, p := range passthrough {
-		if (p.Provider == models.UpstreamOllama && p.BaseURL == "") || (p.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
+		if !availableOnCluster(p.Provider, p.BaseURL, opts.Provider) {
 			return "", fmt.Errorf("models.yaml: passthrough.%s: provider %s is not available on this cluster install", p.Name, p.Provider)
 		}
 	}
@@ -202,17 +208,18 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	for _, m := range res.Models {
-		if m.UpstreamProvider == models.UpstreamOllama || (m.UpstreamProvider == models.UpstreamCopilot && opts.Provider != "copilot") {
+		// Pool models have no base_url, so an ollama one is always rejected.
+		if !availableOnCluster(m.UpstreamProvider, "", opts.Provider) {
 			return "", fmt.Errorf("models.yaml: pinball model %s: provider %s is not available on this cluster install", m.PinballName, m.UpstreamProvider)
 		}
 	}
-	failover, err := models.ParseFailover(imagesRaw)
+	failover, err := models.ParseFailover(modelsRaw)
 	if err != nil {
 		return "", err
 	}
 	for _, k := range slices.Sorted(maps.Keys(failover)) {
 		for i, s := range failover[k] {
-			if (s.Provider == models.UpstreamOllama && s.BaseURL == "") || (s.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
+			if !availableOnCluster(s.Provider, s.BaseURL, opts.Provider) {
 				return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider %s is not available on this cluster install", k, i, s.Provider)
 			}
 			// A step with neither base_url nor api_key_env uses the direct
@@ -233,7 +240,6 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	data := newTemplateData(opts, res)
-	opts.PassthroughKeys = data.KeyEnvs
 	if opts.StandinPatternsFile != "" {
 		raw, err := os.ReadFile(opts.StandinPatternsFile)
 		if err != nil {
@@ -251,7 +257,22 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", fmt.Errorf("rendering k8s template: %w", err)
 	}
+	opts.PassthroughKeys = data.KeyEnvs
 	return buf.String(), nil
+}
+
+// availableOnCluster reports whether a model of provider at baseURL can be
+// served by a cluster installed with --provider clusterProvider: ollama needs
+// its own base_url (a cluster has no default Ollama URL) and copilot needs
+// --provider copilot.
+func availableOnCluster(provider, baseURL, clusterProvider string) bool {
+	switch provider {
+	case models.UpstreamOllama:
+		return baseURL != ""
+	case models.UpstreamCopilot:
+		return clusterProvider == "copilot"
+	}
+	return true
 }
 
 // DeleteNamespace removes the namespace (and everything in it) installed by RenderManifests.

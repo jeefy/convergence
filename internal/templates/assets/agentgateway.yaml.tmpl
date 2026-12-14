@@ -208,6 +208,8 @@ llm:
 
   # Generated from internal/models (override: ~/.convergence/models.yaml).
   virtualModels:
+{{- /* The retry precondition from models.(*Resolved).FailoverRetry mirrors this
+     auto routing (Pinball's pick, then the fallback): change them together. */}}
     - name: auto
       routing: &pinball_routing
         conditional:

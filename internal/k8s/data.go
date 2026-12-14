@@ -8,7 +8,6 @@ import (
 // entry is one pinball model as rendered into pinball.yaml and agentgateway.
 type entry struct {
 	Name         string
-	Tier         models.Tier
 	Ref          string // agentgateway provider name serving it
 	Upstream     string
 	PromptTokens int
@@ -61,7 +60,7 @@ func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {
 		KeyEnvs:        res.KeyEnvs(),
 	}
 	for _, m := range res.Models {
-		d.Entries = append(d.Entries, entry{Name: m.PinballName, Tier: m.Tier, Ref: refFor(m.UpstreamProvider), Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens, Transform: res.ModelTransform(m)})
+		d.Entries = append(d.Entries, entry{Name: m.PinballName, Ref: refFor(m.UpstreamProvider), Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens, Transform: res.ModelTransform(m)})
 	}
 	for _, p := range res.Passthrough {
 		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth, Transform: res.PassthroughTransform(p)})

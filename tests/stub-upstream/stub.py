@@ -4,7 +4,8 @@ and serves it at GET /_received. Anthropic /messages requests are logged only as
 auth headers, to /tmp/headers.log (GET /_headers). Every POST with a JSON object
 body, /messages included, is also logged with its path, model, auth headers and
 body to /tmp/requests.log (GET /_requests). A model whose name starts with
-status-NNN, NNN a 4xx or 5xx code, answers HTTP NNN."""
+status-NNN, NNN a 4xx or 5xx code not followed by another digit, answers HTTP
+NNN."""
 import json, re, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
