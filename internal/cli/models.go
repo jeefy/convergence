@@ -68,7 +68,8 @@ models the gateway tries in order.`,
 // printFailover lists each failover chain: the public model name, then the
 // models the gateway tries in order, starting with the primary. It writes
 // nothing when models.yaml has no failover: block. The section is built in
-// memory first, so a chain without a primary fails before any output.
+// memory first, so a chain without a primary fails before any of the section
+// is written.
 func printFailover(out io.Writer, res *models.Resolved) error {
 	if len(res.Failover) == 0 {
 		return nil
@@ -104,14 +105,14 @@ func chainPrimary(res *models.Resolved, c models.Chain) (string, error) {
 				return m.UpstreamProvider + "/" + m.UpstreamModel, nil
 			}
 		}
-		return "", fmt.Errorf("failover chain %s: no Pinball model %s", c.Public, c.Key)
+		return "", fmt.Errorf("failover chain %s: no Pinball model %s (a bug)", c.Public, c.Key)
 	}
 	for _, p := range res.Passthrough {
 		if p.Name == c.Key {
 			return p.Provider + "/" + p.Model, nil
 		}
 	}
-	return "", fmt.Errorf("failover chain %s: no passthrough %s", c.Public, c.Key)
+	return "", fmt.Errorf("failover chain %s: no passthrough %s (a bug)", c.Public, c.Key)
 }
 
 var modelsInitCmd = &cobra.Command{

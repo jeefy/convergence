@@ -78,14 +78,23 @@ func TestOpenRouterPinballModelsPricesAndTransforms(t *testing.T) {
 	if got := or.Models[1].Model + " " + or.Models[1].Rate.RatesYAML(); got != `google/gemini-4-neon {input: "3.00", output: "15.00", cacheRead: "0.15", cacheWrite: "0.0833"}` {
 		t.Errorf("neon price: %s", got)
 	}
+	model := func(name string) Model {
+		for _, m := range r.Models {
+			if m.PinballName == name {
+				return m
+			}
+		}
+		t.Fatalf("no pool model %s in %+v", name, r.Models)
+		return Model{}
+	}
 	// Light clamp and the anthropic/* cache default; never the normalized effort.
-	if got := r.ModelTransform(r.Models[0]); got != (Transform{Family: UpstreamOpenRouter, Light: true, CacheDefault: true}) {
+	if got := r.ModelTransform(model("claude-haiku-5.5")); got != (Transform{Family: UpstreamOpenRouter, Light: true, CacheDefault: true}) {
 		t.Errorf("light openrouter model: %+v", got)
 	}
-	if got := r.ModelTransform(r.Models[3]); got != (Transform{Family: UpstreamOpenRouter}) {
+	if got := r.ModelTransform(model("neon")); got != (Transform{Family: UpstreamOpenRouter}) {
 		t.Errorf("gemini via openrouter gets no cache default: %+v", got)
 	}
-	if got := r.ModelTransform(r.Models[1]); !got.Norm {
+	if got := r.ModelTransform(model("claude-sonnet-5.5")); got != (Transform{Family: UpstreamCopilot, Norm: true}) {
 		t.Errorf("copilot models keep the normalized effort: %+v", got)
 	}
 }

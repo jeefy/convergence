@@ -25,13 +25,12 @@ type Step struct {
 	PromptTokens int
 }
 
+// stepEntry is a failover step as written in models.yaml: the passthrough
+// fields plus prompt_tokens. Its auth is decoded only so that ParseFailover
+// can reject it by name.
 type stepEntry struct {
-	Provider     string `yaml:"provider"`
-	Model        string `yaml:"model"`
-	BaseURL      string `yaml:"base_url"`
-	KeyEnv       string `yaml:"api_key_env"`
-	PromptTokens *int   `yaml:"prompt_tokens"`
-	Auth         string `yaml:"auth"`
+	passthroughEntry `yaml:",inline"`
+	PromptTokens     *int `yaml:"prompt_tokens"`
 }
 
 const (
@@ -83,7 +82,7 @@ func ParseFailover(data []byte) (Failover, error) {
 			if e.Auth != "" {
 				return nil, fmt.Errorf("models.yaml: %s: auth is not supported on failover steps (subscription tokens never serve fall-through traffic)", where)
 			}
-			p, err := checkEntry(where, passthroughEntry{Provider: e.Provider, Model: e.Model, BaseURL: e.BaseURL, KeyEnv: e.KeyEnv})
+			p, err := checkEntry(where, e.passthroughEntry)
 			if err != nil {
 				return nil, err
 			}
@@ -130,7 +129,7 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 		tiers[m.PinballName] = m.Tier
 	}
 	pass := map[string]Passthrough{}
-	seen := map[endpointKey]string{}
+	seen := endpoints{}
 	oauthKeys := map[string]bool{}
 	for _, p := range r.Passthrough {
 		pass[p.Name] = p
@@ -168,10 +167,13 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 			if s.Provider == UpstreamCopilot && r.Provider != config.ProviderCopilot {
 				return fmt.Errorf("models.yaml: failover.%s[%d]: provider copilot is only available when provider is copilot", key, i)
 			}
-			// Locally the shared anthropic and openai providers read
-			// ANTHROPIC_API_KEY and OPENAI_API_KEY, which only provider direct
-			// passes to the gateway (it would not start). A cluster follows the
-			// same rule.
+			// A step with neither base_url nor api_key_env uses the shared
+			// anthropic or openai provider, so it needs provider direct:
+			// locally only direct passes ANTHROPIC_API_KEY and OPENAI_API_KEY
+			// to the gateway, which exits on an unset variable. A cluster
+			// renders the --anthropic-key and --openai-key values instead:
+			// under direct the installer requires them for such a step, and
+			// a reinstall without those flags does not reuse them.
 			if (s.Provider == UpstreamAnthropic || s.Provider == UpstreamOpenAI) && s.BaseURL == "" && s.KeyEnv == "" && r.Provider != config.ProviderDirect {
 				return fmt.Errorf("models.yaml: failover.%s[%d]: provider %s needs api_key_env unless provider is direct", key, i, s.Provider)
 			}
@@ -179,11 +181,7 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 				return fmt.Errorf("models.yaml: failover.%s[%d]: api_key_env %s is an auth: oauth passthrough's token (subscription tokens never serve fall-through traffic)", key, i, s.KeyEnv)
 			}
 			if s.BaseURL != "" || s.KeyEnv != "" {
-				k := s.endpointKey()
-				if seen[k] == "" {
-					seen[k] = fmt.Sprintf("%s-ep%d", s.Provider, len(seen)+1)
-				}
-				s.Endpoint = seen[k]
+				s.Endpoint = seen.name(s.Passthrough)
 			}
 			steps[i] = s
 		}
@@ -200,7 +198,7 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 func newChain(public, key string, pinball bool, tier Tier, steps []Step) Chain {
 	c := Chain{Public: public, Key: key, Pinball: pinball, Tier: tier, Steps: make([]Step, len(steps))}
 	for i, s := range steps {
-		s.Name = fmt.Sprintf("%s%s/%d", failoverPrefix, public, i+1)
+		s.Name = member(public, i+1)
 		c.Steps[i] = s
 	}
 	return c

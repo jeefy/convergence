@@ -41,6 +41,23 @@ func (p Passthrough) endpointKey() endpointKey {
 	return endpointKey{p.Provider, p.BaseURL, p.KeyEnv, p.Auth, p.Completions}
 }
 
+// endpoints numbers the custom endpoint provider blocks: one per distinct
+// endpointKey, named <provider>-ep<n>, where n counts all blocks (not each
+// provider's) in the order they are first used. ApplyFailover seeds it with
+// ParsePassthrough's names, which are ep1 to ep<len>, so the next number is
+// always free.
+type endpoints map[endpointKey]string
+
+// name returns the provider block of p's endpoint, numbering a new one the
+// first time the endpoint is seen.
+func (e endpoints) name(p Passthrough) string {
+	k := p.endpointKey()
+	if e[k] == "" {
+		e[k] = fmt.Sprintf("%s-ep%d", p.Provider, len(e)+1)
+	}
+	return e[k]
+}
+
 // CompletionsPath is the format path of a completions-only endpoint: a custom
 // provider appends /chat/completions to the base_url path, so a base_url with
 // no path needs the full path. "" when base_url has a path (for example /v1).
@@ -51,6 +68,10 @@ func (p Passthrough) CompletionsPath() string {
 	return ""
 }
 
+// passthroughEntry is a passthrough entry as written in models.yaml. Failover
+// steps decode it inline too (stepEntry), so a field added here is also a step
+// field: ParseFailover must reject by name any field that fall-through traffic
+// must not use, as it does auth.
 type passthroughEntry struct {
 	Provider string `yaml:"provider"`
 	Model    string `yaml:"model"`
@@ -111,17 +132,13 @@ func ParsePassthrough(data []byte) ([]Passthrough, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	// One provider per distinct (provider, base_url, api_key_env, auth).
-	seen := map[endpointKey]string{}
+	seen := endpoints{}
 	for i := range out {
 		p := &out[i]
 		if p.BaseURL == "" && p.KeyEnv == "" {
 			continue
 		}
-		k := p.endpointKey()
-		if seen[k] == "" {
-			seen[k] = fmt.Sprintf("%s-ep%d", p.Provider, len(seen)+1)
-		}
-		p.Endpoint = seen[k]
+		p.Endpoint = seen.name(*p)
 	}
 	return out, nil
 }

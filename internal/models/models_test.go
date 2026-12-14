@@ -239,6 +239,11 @@ func TestPassthroughEndpointValidation(t *testing.T) {
 			t.Errorf("want error for %q", y)
 		}
 	}
+	// checkEntry names the entry, so every passthrough error has the same prefix.
+	_, err := ParsePassthrough([]byte("passthrough:\n  a: {provider: gemini, model: m}\n"))
+	if want := `models.yaml: passthrough.a: unknown provider "gemini" (want copilot, openai, anthropic, ollama or openrouter)`; err == nil || err.Error() != want {
+		t.Errorf("got %v, want %s", err, want)
+	}
 }
 
 func TestPinballKeywordsAndContextScoring(t *testing.T) {

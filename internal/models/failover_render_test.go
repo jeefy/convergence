@@ -159,8 +159,8 @@ func TestFailoverRetry(t *testing.T) {
 		t.Errorf("discover precondition:\n%s\nwant:\n%s", d, wantDiscover)
 	}
 	// heavy's model is chained and the fallback is not: heavy is a chained
-	// tier alias, nothing sends auto or pinball to the fallback, and attempts
-	// is the longest chain's step count.
+	// tier alias, auto or pinball requests that reach the unchained fallback
+	// are not retried, and attempts is the longest chain's step count.
 	h, err := ForConfig(copilotConfig(), writeModels(t, `failover:
   claude-haiku-5.5: [{provider: openrouter, model: anthropic/claude-haiku-5.5}]
   claude-opus-5.5:
@@ -170,6 +170,9 @@ func TestFailoverRetry(t *testing.T) {
 `))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if h.Fallback != "claude-sonnet-5.5" || h.Chained("pinball-"+h.Fallback) {
+		t.Fatalf("fallback %q must be set and unchained", h.Fallback)
 	}
 	wantHeavy := `(json(request.body).model in ["pinball-claude-haiku-5.5", "pinball-claude-opus-5.5", "light", "heavy"])` +
 		` || (json(request.body).model in ["auto", "pinball"] && default(extauthz.model, "") in ["claude-haiku-5.5", "claude-opus-5.5"])`

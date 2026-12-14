@@ -73,7 +73,19 @@ func (r *Resolved) ModelName(public string) string {
 	return public
 }
 
+// member is the internal model name of member n of the route public: 0 is the
+// primary, 1 to maxFailoverSteps the steps.
 func member(public string, n int) string { return fmt.Sprintf("%s%s/%d", failoverPrefix, public, n) }
+
+// overGroup is the failover group a size guard of the route public sends
+// requests over n tokens to: the chain without the steps whose prompt_tokens
+// is n or less.
+func overGroup(public string, n int) string {
+	return fmt.Sprintf("%s%s/over-%d", failoverPrefix, public, n)
+}
+
+// allGroup is the failover group of the whole chain behind a size guard.
+func allGroup(public string) string { return failoverPrefix + public + "/all" }
 
 // FailoverModels are the concrete step models of every chain, in chain order.
 // Steps on the Pinball route get the tier transforms of the key's Pinball
@@ -100,7 +112,7 @@ func (r *Resolved) FailoverVirtualModels() []VirtualModel {
 			ts := []FailoverTarget{{Model: member(c.Public, 0), Priority: 0}}
 			for i, s := range c.Steps {
 				if s.PromptTokens == 0 || s.PromptTokens > over {
-					ts = append(ts, FailoverTarget{Model: member(c.Public, i+1), Priority: i + 1})
+					ts = append(ts, FailoverTarget{Model: s.Name, Priority: i + 1})
 				}
 			}
 			return ts
@@ -123,12 +135,12 @@ func (r *Resolved) FailoverVirtualModels() []VirtualModel {
 			ts := group(n)
 			target := ts[0].Model // only the primary is left: no group needed
 			if len(ts) > 1 {
-				target = fmt.Sprintf("%s%s/over-%d", failoverPrefix, c.Public, n)
+				target = overGroup(c.Public, n)
 				groups = append(groups, VirtualModel{Name: target, Failover: ts})
 			}
 			guard.Conditional = append(guard.Conditional, ConditionalTarget{When: fmt.Sprintf("size(request.body) * 2 / 7 > %d", n), Model: target})
 		}
-		all := failoverPrefix + c.Public + "/all"
+		all := allGroup(c.Public)
 		guard.Conditional = append(guard.Conditional, ConditionalTarget{Model: all})
 		out = append(out, guard)
 		out = append(out, groups...)

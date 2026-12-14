@@ -172,8 +172,8 @@ func TestPrintFailover_when_primaryMissing(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		err := printFailover(&out, &models.Resolved{Failover: []models.Chain{c}})
-		if err == nil || !strings.Contains(err.Error(), "failover chain "+c.Public+":") {
-			t.Errorf("%s: got %v, want an error naming the chain", c.Public, err)
+		if err == nil || !strings.Contains(err.Error(), "failover chain "+c.Public+":") || !strings.HasSuffix(err.Error(), " (a bug)") {
+			t.Errorf("%s: got %v, want an error naming the chain, ending in (a bug)", c.Public, err)
 		}
 		if out.Len() != 0 {
 			t.Errorf("%s: wrote %q before failing", c.Public, out.String())

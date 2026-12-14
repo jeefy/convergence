@@ -47,6 +47,14 @@ func TestParseFailoverLiveShape(t *testing.T) {
 	}
 }
 
+// TestParseFailoverAcceptsThreeSteps: 3 steps is the limit, so a chain of 3 parses.
+func TestParseFailoverAcceptsThreeSteps(t *testing.T) {
+	f, err := ParseFailover([]byte("failover:\n  a:\n    - {provider: copilot, model: m1}\n    - {provider: copilot, model: m2}\n    - {provider: copilot, model: m3}\n"))
+	if err != nil || len(f["a"]) != 3 {
+		t.Fatalf("want 3 steps, got %v %+v", err, f)
+	}
+}
+
 func TestParseFailoverRejects(t *testing.T) {
 	step := "{provider: copilot, model: m}"
 	for name, tc := range map[string]struct{ yaml, want string }{
@@ -264,6 +272,53 @@ failover:
 		if err := res.ApplyFailover(Failover{"x": {{Passthrough: tc.step}}}, "", false); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestApplyFailoverEndpointKey: provider, base_url and api_key_env each tell
+// endpoints apart, and one count numbers the blocks of every provider. A step
+// equal to a passthrough shares its provider block, also when that block is
+// not the first; a step that differs from it, or from an earlier step, in one
+// of them gets its own.
+func TestApplyFailoverEndpointKey(t *testing.T) {
+	r, err := ForConfig(copilotConfig(), writeModels(t, `passthrough:
+  a-first: {provider: anthropic, model: m, api_key_env: KEY_C}
+  cloud: {provider: openai, model: m, base_url: 'https://llm.example/v1', api_key_env: KEY_A}
+failover:
+  claude-haiku-5.5: [{provider: openai, model: other, base_url: 'https://llm.example/v1', api_key_env: KEY_A}]
+  cloud:
+    - {provider: openai, model: m, base_url: 'https://llm.example/v1', api_key_env: KEY_B}
+    - {provider: openai, model: m, base_url: 'https://other.example/v1', api_key_env: KEY_B}
+    - {provider: anthropic, model: m, base_url: 'https://other.example/v1', api_key_env: KEY_B}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	haiku, cloud := r.chain("pinball-claude-haiku-5.5"), r.chain("cloud")
+	if haiku == nil || cloud == nil {
+		t.Fatalf("want chains pinball-claude-haiku-5.5 and cloud, got %+v", r.Failover)
+	}
+	pass := map[string]string{}
+	for _, p := range r.Passthrough {
+		pass[p.Name] = p.Endpoint
+	}
+	got := strings.Join([]string{pass["a-first"], pass["cloud"], haiku.Steps[0].Endpoint, cloud.Steps[0].Endpoint, cloud.Steps[1].Endpoint, cloud.Steps[2].Endpoint}, " ")
+	if want := "anthropic-ep1 openai-ep2 openai-ep2 openai-ep3 openai-ep4 anthropic-ep5"; got != want {
+		t.Errorf("endpoints = %s, want %s", got, want)
+	}
+}
+
+// TestForConfigOllamaURL: ForConfig gives an ollama step without base_url the
+// config's ollama_url.
+func TestForConfigOllamaURL(t *testing.T) {
+	cfg := copilotConfig()
+	cfg.OllamaURL = "http://llm-host:11434"
+	r, err := ForConfig(cfg, writeModels(t, "failover:\n  claude-haiku-5.5: [{provider: ollama, model: qwen4}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := r.Failover[0].Steps[0]; s.BaseURL != cfg.OllamaURL {
+		t.Errorf("step base_url = %q, want the config ollama_url %q", s.BaseURL, cfg.OllamaURL)
 	}
 }
 
