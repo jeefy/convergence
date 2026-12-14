@@ -261,7 +261,7 @@ Limits:
 - The light clamp and the `cache_control` default do not touch Responses (`/v1/responses`) bodies.
 - Request bodies over the 32 MiB retry buffer are not retried.
 - `/v1/models` lists the generated `failover/<chained>/all` and `failover/<chained>/over-<N>` virtual models. `visibility: internal` hides only the concrete ones. A chained Pinball key's `pinball-<key>` is a virtual model too, so it is listed and a client can request it by name, which bypasses Pinball's pick.
-- When every member of a chain fails, the gateway sends up to one more upstream request than the longest chain has steps before the last error reaches the client. If the chain is shorter than the longest one, it repeats an evicted member.
+- When every member of a chain fails, the gateway sends up to one more upstream request than the longest chain has steps before the last error reaches the client. If the chain is shorter than the longest one, it repeats an evicted member. A request too large for every step goes to the primary alone, and its retries go to the primary too.
 
 ### Using a Claude Code subscription (passthrough)
 

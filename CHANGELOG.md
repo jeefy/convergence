@@ -18,10 +18,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - Bump pinned agentgateway image to `v1.8.1` (`cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695`). With the request log enabled, its first start migrates the schema (new token and latency columns, backfilled for existing rows) before it accepts requests, and an older agentgateway then refuses to start against that database: upgrade gateways that share one request-log database together. The Kubernetes agentgateway Deployment gets a `startupProbe` (TCP `:3000`, up to 10 minutes) so a slow migration is not killed by the liveness probe. See "Upgrades" in `docs/insights.md`.
 - In `models.yaml` tier mappings, the model after a family prefix (`anthropic:`, `openai:`, `ollama:`, `copilot:` or `openrouter:`) is trimmed, and an empty one (for example `openai:` alone) is an error instead of an empty upstream model name.
 - Rendering the local stack (`init`, `start`, `restart`, `login`, `upgrade`) fails when `~/.convergence/.env` exists but cannot be read, instead of writing it again without the `api_key_env` values it held.
+- `cluster install` now fails, before applying anything, when the passthrough Secret holds an empty value for a key the rendered models read; such an install used to succeed. Set the value or remove the models that read the key.
 
 ### Fixed
 
 - Podman 6: `start` on a running stack and `upgrade` failed with `cannot index slice/array with type string`, and `status` fell back to HTTP probes, because Podman 6 made the `ps` template's `Labels` field a string. The running-services check now parses `podman ps --format json`, which has the same `Labels` map on Podman 4.9 (Ubuntu 24.04) through 6.2. Covered by unit tests and the `upgrade` step of `tests/test_e2e_local.sh`.
+- A `models.yaml` error for an invalid `api_key_env` (passthrough or failover step) no longer prints the value, which can be a pasted key.
 
 ## [0.7.0] - 2026-12-07
 
