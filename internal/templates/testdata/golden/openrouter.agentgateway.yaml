@@ -152,7 +152,7 @@ llm:
         max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
         reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'
         max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
-        cache_control: 'toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
+        cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
     - name: pinball-claude-sonnet-5.5
       visibility: internal
       provider: {reference: copilot-completions}
@@ -177,9 +177,9 @@ llm:
       provider: {reference: openrouter-direct}
       params: {model: anthropic/claude-sonnet-5.5}
       finalTransformation:
-        cache_control: 'toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
+        cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
     - name: or-stub
       provider: {reference: openrouter-ep1}
       params: {model: anthropic/claude-opus-5.5}
       finalTransformation:
-        cache_control: 'toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
+        cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'

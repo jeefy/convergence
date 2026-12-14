@@ -8,8 +8,10 @@ type Transform struct {
 	Family string // upstream family serving the model (UpstreamCopilot, ...)
 	Light  bool   // light tier: clamp reasoning and output tokens
 	Norm   bool   // send Pinball's normalized reasoning_effort upstream
-	// CacheDefault adds a top-level cache_control when the request has none
-	// (OpenRouter's automatic prompt caching for anthropic/* models).
+	// CacheDefault adds a top-level cache_control to a Messages or chat
+	// completions request that has none anywhere (OpenRouter's automatic
+	// prompt caching for anthropic/* models). Bodies without messages, such
+	// as Responses, keep what the client sent.
 	CacheDefault bool
 }
 

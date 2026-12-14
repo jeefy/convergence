@@ -631,7 +631,7 @@ assert b["max_tokens"] == 4096 and b["thinking"] == {"type": "enabled", "budget_
 assert b["cache_control"] == {"type": "ephemeral"}, b' || fail "light Messages step: not clamped, or no cache_control default"
   [ "$(stub_count "$sport" status-503-light)" -ge 1 ] || fail "light: the primary was never tried"
 
-  echo "==> failover: anthropic/* steps get the cache_control default only when the request has none"
+  echo "==> failover: anthropic/* steps get the cache_control default only when the request has none, never on Responses"
   fo_code="$(gw_post /v1/chat/completions '{"model":"fo-cache","messages":[{"role":"user","content":"hi"}]}')"
   [ "$fo_code" = 200 ] || fail "fo-cache: HTTP $fo_code"
   stub_check "$sport" anthropic/fo-cache-step 'assert b["cache_control"] == {"type": "ephemeral"}, b' \
@@ -642,6 +642,17 @@ assert b["cache_control"] == {"type": "ephemeral"}, b' || fail "light Messages s
 assert "cache_control" not in b, b
 assert b["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}, b' \
     || fail "fo-cache: the client breakpoint was dropped, or a default was added next to it"
+  fo_code="$(gw_post /v1/responses '{"model":"fo-cache","input":"hi"}')"
+  [ "$fo_code" = 200 ] || fail "fo-cache, Responses: HTTP $fo_code: $(cat "$TEST_HOME/gw.json")"
+  stub_check "$sport" anthropic/fo-cache-step '
+assert r["path"] == "/v1/responses", r
+assert "cache_control" not in b, b' || fail "fo-cache, Responses: not at /v1/responses, or the step got a cache_control default"
+  fo_code="$(gw_post /v1/responses '{"model":"fo-cache","input":"hi","cache_control":{"type":"ephemeral","ttl":"1h"}}')"
+  [ "$fo_code" = 200 ] || fail "fo-cache, Responses with cache_control: HTTP $fo_code: $(cat "$TEST_HOME/gw.json")"
+  stub_check "$sport" anthropic/fo-cache-step '
+assert r["path"] == "/v1/responses", r
+assert b["cache_control"] == {"type": "ephemeral", "ttl": "1h"}, b' \
+    || fail "fo-cache, Responses: not at /v1/responses, or the client cache_control was not kept"
 
   echo "==> failover: a Messages request to an ollama step arrives at /v1/chat/completions"
   fo_code="$(gw_post /v1/messages '{"model":"fo-local","max_tokens":32,"system":"CLIENT-SYSTEM","messages":[{"role":"user","content":"hello"}]}')"

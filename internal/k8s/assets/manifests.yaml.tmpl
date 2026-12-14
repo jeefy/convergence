@@ -25,9 +25,9 @@
 {{- define "lightClampAnthropic" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ end }}
 {{- /* OpenRouter takes the client's own format: clamp both Messages and chat completions keys. */}}
 {{- define "lightClampOpenRouter" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ end }}
-{{- /* cacheDefault: OpenRouter automatic caching, only when the request has no breakpoint anywhere. */}}
+{{- /* cacheDefault: OpenRouter automatic caching for Messages and chat completions bodies, only when the request has no breakpoint anywhere. Bodies without messages, such as Responses, keep what the client sent. */}}
 {{- define "cacheDefault" }}
-            cache_control: 'toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
+            cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
 {{- end }}
 {{- define "copilotSystem" }}
           finalTransformation:
