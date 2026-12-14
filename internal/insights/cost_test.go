@@ -14,21 +14,22 @@ func f64(v float64) *float64 { return &v }
 
 func init() {
 	now := time.Now().Add(-time.Minute)
-	row := func(id, tier string, in, out int64, cost *float64) mockRow {
+	row := func(id, tier, provider string, in, out int64, cost *float64) mockRow {
 		return mockRow{
-			id: id, startedAt: now, completedAt: now, httpStatus: 200,
+			id: id, startedAt: now, completedAt: now, httpStatus: 200, providerName: provider,
 			inTokens: in, outTokens: out, totTokens: in + out, cost: cost,
 			attributesJSON: []byte(`{"pinball.tier":"` + tier + `"}`),
 		}
 	}
 	sql.Register("mock_pg_cost", &mockDriver{rows: []mockRow{
-		row("a", "light", 1_000_000, 0, f64(1)),
-		row("b", "heavy", 0, 1_000_000, f64(60)),
-		row("c", "heavy", 500, 500, nil), // unpriced: NULL cost
+		row("a", "light", "openai", 1_000_000, 0, f64(1)),
+		row("b", "heavy", "", 0, 1_000_000, f64(60)),  // no provider name: "default"
+		row("c", "heavy", "openai", 500, 500, nil),    // unpriced: NULL cost
+		row("d", "heavy", "anthropic", 500, 500, nil), // unpriced, and no anthropic row is priced
 	}})
 }
 
-func costFixture(t *testing.T) *CostSummary {
+func costRecords(t *testing.T) []RequestRecord {
 	t.Helper()
 	db, err := sql.Open("mock_pg_cost", "")
 	if err != nil {
@@ -39,7 +40,12 @@ func costFixture(t *testing.T) *CostSummary {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := ComputeCost(recs, "claude-opus-5.5")
+	return recs
+}
+
+func costFixture(t *testing.T) *CostSummary {
+	t.Helper()
+	c, err := ComputeCost(costRecords(t), "claude-opus-5.5")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +54,18 @@ func costFixture(t *testing.T) *CostSummary {
 
 func TestComputeCostPricedAndUnpriced(t *testing.T) {
 	c := costFixture(t)
-	if c.PricedRows != 2 || c.TotalRows != 3 {
-		t.Fatalf("coverage = %d of %d, want 2 of 3", c.PricedRows, c.TotalRows)
+	if c.PricedRows != 2 || c.TotalRows != 4 {
+		t.Fatalf("coverage = %d of %d, want 2 of 4", c.PricedRows, c.TotalRows)
 	}
 	if c.TotalCost != 61 || c.CostByTier["light"] != 1 || c.CostByTier["heavy"] != 60 {
 		t.Fatalf("unexpected costs: %+v", c)
+	}
+	// Only priced rows count: the unpriced rows "c" (openai) and "d" (anthropic) add nothing.
+	if len(c.CostByProvider) != 2 || c.CostByProvider["openai"] != 1 || c.CostByProvider["default"] != 60 {
+		t.Fatalf("unexpected cost by provider: %+v", c.CostByProvider)
+	}
+	if len(c.PricedRowsByProvider) != 2 || c.PricedRowsByProvider["openai"] != 1 || c.PricedRowsByProvider["default"] != 1 {
+		t.Fatalf("unexpected priced rows by provider: %+v", c.PricedRowsByProvider)
 	}
 	// opus-5.5 is $15 in / $75 out per 1M: 15 + 75 = 90 for the two priced rows.
 	if math.Abs(c.ReferenceCost-90) > 1e-9 || math.Abs(c.Savings-29) > 1e-9 {
@@ -79,15 +92,24 @@ func TestComputeCostUnknownReference(t *testing.T) {
 }
 
 func TestCostPrintAndJSONGolden(t *testing.T) {
-	a := Assessment{Window: "1d", Tiers: map[string]int{}, Cost: costFixture(t)}
+	// As in insights.go: Analyze and ComputeCost over the same rows. The provider lines take M from a.Providers.
+	a := Analyze(costRecords(t), "1d")
+	a.Cost = costFixture(t)
 	var b bytes.Buffer
 	if err := PrintAssessment(&b, &a, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"2 of 3 rows priced", "Total:       $61.0000", "claude-opus-5.5: $90.0000, savings: $29.0000"} {
-		if !strings.Contains(b.String(), want) {
-			t.Errorf("text output missing %q:\n%s", want, b.String())
-		}
+	// The whole section, so the provider lines stay under the estimate heading.
+	section := "Cost (estimate, USD; 2 of 4 rows priced):\n" +
+		"  Total:       $61.0000\n" +
+		"  heavy:     $60.0000\n" +
+		"  light:     $1.0000\n" +
+		"  By provider:\n" +
+		"    default:     $60.0000 (1 of 1 rows priced)\n" +
+		"    openai:      $1.0000 (1 of 2 rows priced)\n" +
+		"  Same tokens on claude-opus-5.5: $90.0000, savings: $29.0000\n\n"
+	if !strings.Contains(b.String(), section) {
+		t.Errorf("text cost section differs, want:\n%s\ngot:\n%s", section, b.String())
 	}
 	b.Reset()
 	if err := PrintJSON(&b, &a, ""); err != nil {
@@ -99,14 +121,95 @@ func TestCostPrintAndJSONGolden(t *testing.T) {
       "heavy": 60,
       "light": 1
     },
+    "cost_by_provider": {
+      "default": 60,
+      "openai": 1
+    },
+    "priced_rows_by_provider": {
+      "default": 1,
+      "openai": 1
+    },
     "priced_rows": 2,
-    "total_rows": 3,
+    "total_rows": 4,
     "reference_model": "claude-opus-5.5",
     "reference_cost": 90,
     "savings": 29
   },`
 	if !strings.Contains(b.String(), golden) {
 		t.Errorf("json cost block differs:\n%s", b.String())
+	}
+}
+
+func TestCostNoPricedRows(t *testing.T) {
+	recs := []RequestRecord{{GenAIProviderName: "openrouter", PinballTier: "heavy"}} // unpriced
+	a := Analyze(recs, "1d")
+	c, err := ComputeCost(recs, "claude-opus-5.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CostByProvider == nil || len(c.CostByProvider) != 0 || c.PricedRowsByProvider == nil || len(c.PricedRowsByProvider) != 0 {
+		t.Fatalf("want two empty maps, got %#v and %#v", c.CostByProvider, c.PricedRowsByProvider)
+	}
+	a.Cost = c
+	var b bytes.Buffer
+	if err = PrintAssessment(&b, &a, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "By provider") {
+		t.Errorf("no priced rows must print no By provider block:\n%s", b.String())
+	}
+	b.Reset()
+	if err = PrintJSON(&b, &a, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "\"cost_by_provider\": {},\n    \"priced_rows_by_provider\": {},\n") {
+		t.Errorf("json must keep both provider maps, empty:\n%s", b.String())
+	}
+}
+
+func TestCostOnePricedProvider(t *testing.T) {
+	// Without failover chains a stack usually logs one provider; it still gets its line.
+	recs := []RequestRecord{{GenAIProviderName: "copilot", PinballTier: "light", Cost: 1, Priced: true}}
+	a := Analyze(recs, "1d")
+	c, err := ComputeCost(recs, "claude-opus-5.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Cost = c
+	var b bytes.Buffer
+	if err = PrintAssessment(&b, &a, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := "  By provider:\n    copilot:     $1.0000 (1 of 1 rows priced)\n  Same tokens on "
+	if !strings.Contains(b.String(), want) {
+		t.Errorf("one priced provider must still get its line, want:\n%s\ngot:\n%s", want, b.String())
+	}
+}
+
+func TestCostByProviderSorted(t *testing.T) {
+	// Five providers, so an unsorted map walk would almost never print them in order.
+	var recs []RequestRecord
+	for _, p := range []string{"openrouter", "copilot", "ollama", "anthropic", "openai"} {
+		recs = append(recs, RequestRecord{GenAIProviderName: p, PinballTier: "light", Cost: 1, Priced: true})
+	}
+	a := Analyze(recs, "1d")
+	c, err := ComputeCost(recs, "claude-opus-5.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Cost = c
+	var b bytes.Buffer
+	if err = PrintAssessment(&b, &a, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := "  By provider:\n" +
+		"    anthropic:   $1.0000 (1 of 1 rows priced)\n" +
+		"    copilot:     $1.0000 (1 of 1 rows priced)\n" +
+		"    ollama:      $1.0000 (1 of 1 rows priced)\n" +
+		"    openai:      $1.0000 (1 of 1 rows priced)\n" +
+		"    openrouter:  $1.0000 (1 of 1 rows priced)\n"
+	if !strings.Contains(b.String(), want) {
+		t.Errorf("provider lines not sorted, want:\n%s\ngot:\n%s", want, b.String())
 	}
 }
 

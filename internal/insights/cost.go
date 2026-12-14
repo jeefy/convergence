@@ -40,13 +40,15 @@ var DefaultPrices = map[string]Price{
 
 // CostSummary is the cost section of an Assessment. All money is USD.
 type CostSummary struct {
-	TotalCost      float64            `json:"total_cost"`
-	CostByTier     map[string]float64 `json:"cost_by_tier"`
-	PricedRows     int                `json:"priced_rows"`
-	TotalRows      int                `json:"total_rows"`
-	ReferenceModel string             `json:"reference_model"`
-	ReferenceCost  float64            `json:"reference_cost"`
-	Savings        float64            `json:"savings"`
+	TotalCost            float64            `json:"total_cost"`
+	CostByTier           map[string]float64 `json:"cost_by_tier"`
+	CostByProvider       map[string]float64 `json:"cost_by_provider"`
+	PricedRowsByProvider map[string]int     `json:"priced_rows_by_provider"`
+	PricedRows           int                `json:"priced_rows"`
+	TotalRows            int                `json:"total_rows"`
+	ReferenceModel       string             `json:"reference_model"`
+	ReferenceCost        float64            `json:"reference_cost"`
+	Savings              float64            `json:"savings"`
 	// Budget is set only with --budget-usd; it is informational and never blocks anything.
 	Budget *BudgetStatus `json:"budget,omitempty"`
 }
@@ -88,7 +90,13 @@ func ComputeCost(records []RequestRecord, referenceModel string) (*CostSummary, 
 		sort.Strings(names)
 		return nil, fmt.Errorf("unknown reference model %q (known: %v)", referenceModel, names)
 	}
-	c := &CostSummary{CostByTier: map[string]float64{}, TotalRows: len(records), ReferenceModel: referenceModel}
+	c := &CostSummary{
+		CostByTier:           map[string]float64{},
+		CostByProvider:       map[string]float64{},
+		PricedRowsByProvider: map[string]int{},
+		TotalRows:            len(records),
+		ReferenceModel:       referenceModel,
+	}
 	for i := range records {
 		r := &records[i]
 		if !r.Priced {
@@ -98,9 +106,16 @@ func ComputeCost(records []RequestRecord, referenceModel string) (*CostSummary, 
 		if tier == "" {
 			tier = "unrouted"
 		}
+		// Same fallback label as Assessment.Providers in analyze.go.
+		provider := r.GenAIProviderName
+		if provider == "" {
+			provider = "default"
+		}
 		c.PricedRows++
 		c.TotalCost += r.Cost
 		c.CostByTier[tier] += r.Cost
+		c.CostByProvider[provider] += r.Cost
+		c.PricedRowsByProvider[provider]++
 		c.ReferenceCost += (float64(r.InputTokens)*p.Input + float64(r.OutputTokens)*p.Output) / 1e6
 	}
 	c.Savings = c.ReferenceCost - c.TotalCost
