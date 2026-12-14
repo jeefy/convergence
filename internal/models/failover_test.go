@@ -68,7 +68,7 @@ func TestParseFailoverRejects(t *testing.T) {
 		"bad provider":   {"failover:\n  a: [{provider: gemini, model: m}]\n", `failover.a[0]: unknown provider "gemini"`},
 		"empty model":    {"failover:\n  a: [{provider: copilot, model: ' '}]\n", "failover.a[0]: empty model"},
 		"bad base_url":   {"failover:\n  a: [{provider: ollama, model: m, base_url: llm-host}]\n", `failover.a[0]: base_url "llm-host" must be an http(s) URL`},
-		"reserved env":   {"failover:\n  a: [{provider: openai, model: m, api_key_env: OPENAI_API_KEY}]\n", `failover.a[0]: api_key_env "OPENAI_API_KEY" must be an env var NAME`},
+		"reserved env":   {"failover:\n  a: [{provider: openai, model: m, api_key_env: OPENAI_API_KEY}]\n", "failover.a[0]: api_key_env must be an env var NAME"},
 		"copilot url":    {"failover:\n  a: [{provider: copilot, model: m, base_url: 'https://x'}]\n", "failover.a[0]: base_url/api_key_env are not supported for provider copilot"},
 		"outside anchor": {"passthrough:\n  b: &b {provider: copilot, model: m}\nfailover:\n  a: [*b]\n", "anchors used inside failover: must be defined inside it"},
 		// yaml.v3 would drop these items, so the next step's error would name item 0.

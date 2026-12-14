@@ -174,7 +174,8 @@ func checkEntry(where string, e passthroughEntry) (Passthrough, error) {
 		}
 	}
 	if p.KeyEnv != "" && (!envName.MatchString(p.KeyEnv) || reservedEnv[p.KeyEnv]) {
-		return Passthrough{}, fmt.Errorf("models.yaml: %s: api_key_env %q must be an env var NAME (not the key) and not one of STANDIN_SALT, GH_TOKEN, OPENAI_API_KEY, ANTHROPIC_API_KEY", where, p.KeyEnv)
+		// The value is left out: it can be a pasted key.
+		return Passthrough{}, fmt.Errorf("models.yaml: %s: api_key_env must be an env var NAME (not the key) and not one of STANDIN_SALT, GH_TOKEN, OPENAI_API_KEY, ANTHROPIC_API_KEY", where)
 	}
 	if (p.BaseURL != "" || p.KeyEnv != "") && p.Provider == UpstreamCopilot {
 		return Passthrough{}, fmt.Errorf("models.yaml: %s: base_url/api_key_env are not supported for provider copilot", where)
