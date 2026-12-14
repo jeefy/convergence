@@ -58,6 +58,11 @@ type Stats struct {
 		TokensIn  *float64           `json:"tokens_in,omitempty"`
 		TokensOut *float64           `json:"tokens_out,omitempty"`
 		Latency   *LatencySummary    `json:"latency_ms,omitempty"`
+		// Retries counts retry attempts, not requests: a request that falls
+		// through twice adds 2.
+		Retries float64 `json:"retries"`
+		// TokensByProvider is input plus output tokens per gen_ai_system.
+		TokensByProvider map[string]float64 `json:"tokens_by_provider,omitempty"`
 	} `json:"gateway"`
 	StandIn struct {
 		Section
