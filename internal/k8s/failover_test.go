@@ -66,15 +66,28 @@ func TestClusterFailoverRules(t *testing.T) {
 			t.Errorf("%s %q with keys %q/%q/%q: err = %v, want %q", tc.provider, tc.file, tc.opts.AnthropicKey, tc.opts.OpenAIKey, tc.opts.OpenAIBaseURL, err, tc.want)
 		}
 	}
-	// Keys are checked in sorted order, so the first error is stable.
+	// Keys are checked in sorted order, so the first error is stable: in the
+	// installer's --provider direct key check and in the models package.
 	// ParseFailover fills its map in key order, and Go usually iterates a
-	// small map in insertion order: an unsorted loop here would report
-	// claude-sonnet-5.5 on only about 1 render in 8, so render 200 times.
-	two := modelsFile(t, "failover:\n  claude-sonnet-5.5: [{provider: ollama, model: m}]\n  claude-haiku-5.5: [{provider: ollama, model: m}]\n")
-	for range 200 {
-		_, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: two})
-		if err == nil || !strings.Contains(err.Error(), "failover.claude-haiku-5.5[0]") {
-			t.Fatalf("err = %v, want the first key in sorted order", err)
+	// small map in insertion order: an unsorted loop in either place would
+	// report claude-sonnet-5.5 on only about 1 render in 8, so render 200 times.
+	for _, tc := range []struct {
+		provider, step string
+		opts           ClusterOptions
+	}{
+		// The installer: a keyless anthropic step needs --anthropic-key.
+		{"direct", "{provider: anthropic, model: c}", ClusterOptions{OpenAIKey: "k"}},
+		// The models package: an ollama step needs base_url.
+		{"copilot", "{provider: ollama, model: m}", ClusterOptions{CopilotToken: failoverTok}},
+	} {
+		two := modelsFile(t, "failover:\n  claude-sonnet-5.5: ["+tc.step+"]\n  claude-haiku-5.5: ["+tc.step+"]\n")
+		for range 200 {
+			o := tc.opts
+			o.Namespace, o.Provider, o.ModelsFile = "n", tc.provider, two
+			_, err := RenderManifests(&o)
+			if err == nil || !strings.Contains(err.Error(), "failover.claude-haiku-5.5[0]") {
+				t.Fatalf("%s: err = %v, want the first key in sorted order", tc.provider, err)
+			}
 		}
 	}
 }
