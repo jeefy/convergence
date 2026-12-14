@@ -122,6 +122,9 @@ var clusterInstallCmd = &cobra.Command{
 				return err
 			}
 		}
+		if err := k8s.CheckPassthroughSecret(ns, opts.PassthroughSecret, opts.PassthroughKeys); err != nil {
+			return err
+		}
 
 		if noBackup, _ := cmd.Flags().GetBool("no-backup"); !noBackup {
 			if err := autoBackup(ns); err != nil {

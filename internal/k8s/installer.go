@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -327,6 +328,57 @@ func CheckServiceMonitorCRD() error {
 	out, err := exec.Command("kubectl", "get", "crd", serviceMonitorCRD, "-o", "name").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("--service-monitor needs the prometheus-operator CRD %s, which this cluster does not have (install kube-prometheus-stack or drop the flag): %s", serviceMonitorCRD, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// CheckPassthroughSecret fails when Secret ns/name is missing, or when one of
+// keys, the api_key_env names (OPENROUTER_API_KEY included) the pods read from
+// it, is absent or empty, so that new pods neither sit in
+// CreateContainerConfigError nor start with an empty key. kubectl fetches the
+// Secret and runs the template, so only the names of the non-empty keys reach
+// convergence; values are never parsed, printed or kept. With no keys there is
+// nothing to check.
+func CheckPassthroughSecret(ns, name string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	out, err := exec.Command("kubectl", "-n", ns, "get", "secret", name, "-o",
+		`go-template={{range $k, $v := .data}}{{if $v}}{{$k}}{{"\n"}}{{end}}{{end}}`).Output()
+	if err != nil {
+		var stderr string
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = strings.TrimSpace(string(exitErr.Stderr))
+		}
+		if !strings.Contains(stderr, "NotFound") {
+			return fmt.Errorf("checking passthrough Secret %s/%s: %w (output: %s)", ns, name, err, stderr)
+		}
+		lits := make([]string, len(keys))
+		for i, k := range keys {
+			lits[i] = "--from-literal=" + k + "=<value>"
+		}
+		return fmt.Errorf("passthrough Secret %s/%s (--passthrough-secret) not found, but --models-file needs %s from it; create it before installing (run kubectl create namespace %s first if the namespace is new): kubectl -n %s create secret generic %s %s",
+			ns, name, strings.Join(keys, ", "), ns, ns, name, strings.Join(lits, " "))
+	}
+	have := map[string]bool{}
+	for _, k := range strings.Fields(string(out)) {
+		have[k] = true
+	}
+	var missing, patch []string
+	for _, k := range keys {
+		if !have[k] {
+			missing = append(missing, k)
+			patch = append(patch, `"`+k+`":"<value>"`)
+		}
+	}
+	if len(missing) > 0 {
+		them := "it"
+		if len(missing) > 1 {
+			them = "them"
+		}
+		return fmt.Errorf("passthrough Secret %s/%s lacks %s, which --models-file needs (an empty value counts as missing); set %s before installing: kubectl -n %s patch secret %s --type merge -p '{\"stringData\":{%s}}'",
+			ns, name, strings.Join(missing, ", "), them, ns, name, strings.Join(patch, ","))
 	}
 	return nil
 }
