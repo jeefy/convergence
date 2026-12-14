@@ -219,9 +219,6 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	}
 	for _, k := range slices.Sorted(maps.Keys(failover)) {
 		for i, s := range failover[k] {
-			if !availableOnCluster(s.Provider, s.BaseURL, opts.Provider) {
-				return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider %s is not available on this cluster install", k, i, s.Provider)
-			}
 			// A step with neither base_url nor api_key_env uses the direct
 			// provider, whose key is the flag value: without it the step would
 			// render an empty key and fail every request. The hidden test flag

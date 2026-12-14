@@ -14,14 +14,16 @@ import (
 
 const failoverTok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 
-// TestClusterFailoverRules applies the passthrough cluster rules to failover
-// steps, and the models package checks run on a cluster install too.
+// TestClusterFailoverRules checks that the models package rules for failover
+// steps hold on a cluster install, which has no ollama_url to fall back on,
+// and that under --provider direct a step without base_url or api_key_env
+// needs its flag key.
 func TestClusterFailoverRules(t *testing.T) {
 	for name, tc := range map[string]struct{ provider, file, want string }{
 		"ollama without base_url": {"copilot", "failover:\n  claude-haiku-5.5: [{provider: ollama, model: m}]\n",
-			"models.yaml: failover.claude-haiku-5.5[0]: provider ollama is not available on this cluster install"},
+			"models.yaml: failover.claude-haiku-5.5[0]: provider ollama needs base_url"},
 		"copilot on direct": {"direct", "failover:\n  claude-haiku-5.5:\n    - {provider: openrouter, model: a/b}\n    - {provider: copilot, model: gpt-x}\n",
-			"models.yaml: failover.claude-haiku-5.5[1]: provider copilot is not available on this cluster install"},
+			"models.yaml: failover.claude-haiku-5.5[1]: provider copilot is only available when provider is copilot"},
 		"unknown key": {"copilot", "failover:\n  nope: [{provider: openrouter, model: a/b}]\n",
 			"models.yaml: failover.nope: not a Pinball model or passthrough name"},
 		"auth on a step": {"copilot", "failover:\n  claude-haiku-5.5: [{provider: anthropic, model: c, api_key_env: K, auth: oauth}]\n",
