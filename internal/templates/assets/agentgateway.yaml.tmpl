@@ -85,6 +85,16 @@ llm:
   policies:
     timeout:
       responseIdleTimeout: 120s
+{{- with .Models.FailoverRetry }}
+    # failover: chains in models.yaml. Retry is global, so the precondition
+    # limits it to requests routed to a chain. A retry picks a chain member
+    # again, and the failed one is evicted by then.
+    retry:
+      attempts: {{ .Attempts }}
+      backoff: {{ .Backoff }}
+      codes: [{{ .Codes }}]
+      precondition: '{{ .Precondition }}'
+{{- end }}
     transformations:
 {{- with .Models.OAuthBetaCEL }}
       request:
@@ -167,7 +177,15 @@ llm:
 
 {{- range .Models.Endpoints }}
     - name: {{ .Endpoint }}
+{{- if .Completions }}
+      provider:
+        custom:
+          providerOverride: {{ .Provider }}
+          formats:
+            - {type: completions{{ with .CompletionsPath }}, path: {{ . }}{{ end }}}
+{{- else }}
       provider: {{ if eq .Provider "openai" }}openAI{{ else }}{{ .Provider }}{{ end }}
+{{- end }}
 {{- if or .BaseURL (and .KeyEnv (ne .Auth "oauth")) }}
       params:
 {{- if .BaseURL }}
@@ -218,6 +236,32 @@ llm:
         conditional:
           targets:
             - {model: pinball-{{ .Models.TierModel "heavy" }}}
+{{- with .Models.FailoverVirtualModels }}
+    # failover: a chained model's name routes to failover groups over internal
+    # failover/<name>/<n> models (n = 0 is the primary), behind a size guard
+    # when a step sets prompt_tokens.
+{{- range . }}
+    - name: {{ .Name }}
+      routing:
+{{- if .Conditional }}
+        conditional:
+          targets:
+{{- range .Conditional }}
+{{- if .When }}
+            - {when: '{{ .When }}', model: {{ .Model }}}
+{{- else }}
+            - {model: {{ .Model }}}
+{{- end }}
+{{- end }}
+{{- else }}
+        failover:
+          targets:
+{{- range .Failover }}
+            - {model: {{ .Model }}, priority: {{ .Priority }}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 
 {{- define "effortKey" }}
         reasoning_effort: 'extauthz.reasoning_effort'
@@ -265,6 +309,12 @@ llm:
       finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
 {{- else if .Norm }}{{ template "effortOnly" }}{{ end }}
 {{- end }}
+{{- /* failoverHealth: every model in a failover chain is evicted on a failure. */}}
+{{- define "failoverHealth" }}
+      health:
+        unhealthyExpression: '{{ .FailoverUnhealthyCEL }}'
+        eviction: {duration: {{ .FailoverEviction }}}
+{{- end }}
 
   # system_prompt in config.yaml: a CEL request transformation on the served
   # models prepends the configured text (OpenAI chat, Responses and Anthropic Messages).
@@ -278,11 +328,13 @@ llm:
   # short utility calls do not burn reasoning tokens.
   models:
 {{- range .Models.Models }}
-    - name: pinball-{{ .PinballName }}
+{{- $public := print "pinball-" .PinballName }}
+    - name: {{ $.Models.ModelName $public }}
       visibility: internal
       provider: {reference: {{ providerRef .UpstreamProvider }}}
       params: {model: {{ .UpstreamModel }}}
 {{- template "transforms" ($.Models.ModelTransform .) }}
+{{- if $.Models.Chained $public }}{{ template "failoverHealth" $.Models }}{{ end }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}
@@ -307,15 +359,29 @@ llm:
       provider: {reference: copilot-native}
 {{- end }}
 {{- range .Models.Passthrough }}
-    - name: {{ .Name }}
+    - name: {{ $.Models.ModelName .Name }}
+{{- if $.Models.Chained .Name }}
+      visibility: internal
+{{- end }}
       provider: {reference: {{ if .Endpoint }}{{ .Endpoint }}{{ else }}{{ providerRef .Provider }}{{ end }}}
       params: {model: {{ .Model }}}
 {{- template "transforms" ($.Models.PassthroughTransform .) }}
+{{- if $.Models.Chained .Name }}{{ template "failoverHealth" $.Models }}{{ end }}
 {{- /* oauth: Anthropic needs its Claude Code system block first, so no system prompt is prepended */}}
 {{- if ne .Auth "oauth" }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- range .Models.FailoverModels }}
+    - name: {{ .Name }}
+      visibility: internal
+      provider: {reference: {{ if .Endpoint }}{{ .Endpoint }}{{ else }}{{ providerRef .Provider }}{{ end }}}
+      params: {model: {{ .Model }}}
+{{- template "transforms" .Transform }}{{ template "failoverHealth" $.Models }}
+{{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
+{{ . }}
 {{- end }}
 {{- end }}
 {{- if .Config.DiscoverModels }}

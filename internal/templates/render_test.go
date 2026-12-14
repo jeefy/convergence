@@ -204,6 +204,25 @@ func TestAgentgatewayOnlyReferencesProvidedEnv(t *testing.T) {
 	}
 }
 
+// The gateway template takes model names only from internal/models, and a $
+// in one of its comments would be expanded, whichever branch renders it.
+func TestAgentgatewayTemplateSource(t *testing.T) {
+	src, err := assetsFS.ReadFile("assets/agentgateway.yaml.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude-", "gemini-", "gpt-"} {
+		if strings.Contains(string(src), name) {
+			t.Errorf("template hardcodes model name %q", name)
+		}
+	}
+	for i, line := range strings.Split(string(src), "\n") {
+		if _, comment, ok := strings.Cut(line, "#"); ok && strings.Contains(comment, "$") {
+			t.Errorf("agentgateway.yaml.tmpl:%d: $ in a comment: %s", i+1, strings.TrimSpace(line))
+		}
+	}
+}
+
 func TestFailClosedByDefaultAndFailOpenOptIn(t *testing.T) {
 	_, files := render(t, func(c *config.Config) {})
 	ag := files["agentgateway.yaml"]
