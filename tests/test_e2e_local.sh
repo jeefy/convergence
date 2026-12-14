@@ -88,6 +88,39 @@ wait_for() { # wait_for <desc> <tries> <cmd...>
   fail "timed out waiting for $desc"
 }
 
+# stub_count <stub port> [model]: how many requests the stub got, for one model or in total
+stub_count() {
+  local rows; rows="$(curl -sf "http://127.0.0.1:$1/_requests")" || fail "stub /_requests"
+  python3 -c '
+import json, sys
+m = sys.argv[1:]
+print(sum(1 for l in sys.stdin if l.strip() and (not m or json.loads(l)["model"] == m[0])))' "${@:2}" <<<"$rows"
+}
+
+# stub_check <stub port> <model> <python>: run <python> against the last request the stub got for
+# <model>. r is the logged row (path, model, authorization, x-api-key), b its JSON body, key the
+# value of $OPENROUTER_API_KEY, and text(c) returns a message content (string or parts) as one string.
+stub_check() {
+  local rows; rows="$(curl -sf "http://127.0.0.1:$1/_requests")" || fail "stub /_requests"
+  python3 -c '
+import json, sys
+rows = [r for r in (json.loads(l) for l in sys.stdin if l.strip()) if r["model"] == sys.argv[1]]
+if not rows:
+    sys.exit("the stub got no request for " + sys.argv[1])
+r = rows[-1]; b = r["body"]; key = sys.argv[3]
+def text(c):
+    return c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [])
+exec(sys.argv[2])' "$2" "$3" "${OPENROUTER_API_KEY:-}" <<<"$rows"
+}
+
+# gw_post <path> <json>: POST to the gateway; prints the HTTP code, the body goes to $TEST_HOME/gw.json
+# (emptied first: curl leaves the file as it was when it gets no response)
+gw_post() {
+  : >"$TEST_HOME/gw.json"
+  curl -s -o "$TEST_HOME/gw.json" -w '%{http_code}' -m 60 "http://127.0.0.1:$GW$1" \
+    -H 'Content-Type: application/json' -H 'anthropic-version: 2023-06-01' -d "$2" || true
+}
+
 run_suite() {
   local engine="$1"
   CUR_ENGINE="$engine"
@@ -487,6 +520,224 @@ assert r.get("max_tokens") == 16000, r
   pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
     -d '{"model":"auto","messages":[{"role":"user","content":"please investigate this"}]}')"
   echo "$pr" | grep -q 'kw:investigate' || fail "default heavy_keywords not restored: $pr"
+
+  echo "==> failover: chains in models.yaml, OPENROUTER_API_KEY reaches the gateway"
+  # fo-* primaries are the stub's status-NNN-* models, which answer HTTP NNN; every step reaches the
+  # stub through base_url. fo-refused's primary has nothing listening. The OpenRouter key is a fake.
+  local fo fo_code fo_dead fo_url="http://host.docker.internal:$sport/v1" fo_t0 fo_big fo_out fo_before fo_wait fo_standin
+  fo_dead="$(free_port)"
+  export OPENROUTER_API_KEY=e2e-fake-openrouter-key
+  cat >"$cfgdir/models.yaml" <<MODELS
+ollama:
+  claude-haiku-5.5: status-503-light
+  claude-sonnet-5.5: status-503-standard
+passthrough:
+  fo-503: {provider: ollama, model: status-503-fo}
+  fo-402: {provider: ollama, model: status-402-fo}
+  fo-429: {provider: ollama, model: status-429-fo}
+  fo-400: {provider: ollama, model: status-400-fo}
+  fo-refused: {provider: ollama, model: refused-fo, base_url: "http://host.docker.internal:$fo_dead"}
+  fo-size: {provider: ollama, model: status-503-size}
+  fo-token: {provider: ollama, model: status-503-token}
+  fo-cache: {provider: ollama, model: status-503-cache}
+  fo-local: {provider: ollama, model: status-503-local}
+  fo-plain: {provider: ollama, model: status-503-plain}
+failover:
+  fo-503: [{provider: openrouter, model: anthropic/fo-503-step, base_url: "$fo_url"}]
+  fo-402: [{provider: openrouter, model: anthropic/fo-402-step, base_url: "$fo_url"}]
+  fo-429: [{provider: openrouter, model: anthropic/fo-429-step, base_url: "$fo_url"}]
+  fo-400: [{provider: openrouter, model: anthropic/fo-400-step, base_url: "$fo_url"}]
+  fo-refused: [{provider: openrouter, model: anthropic/fo-refused-step, base_url: "$fo_url"}]
+  fo-size:
+    - {provider: openrouter, model: anthropic/fo-size-small, base_url: "$fo_url", prompt_tokens: 1000}
+    - {provider: openrouter, model: anthropic/fo-size-any, base_url: "$fo_url"}
+  fo-token: [{provider: openrouter, model: anthropic/fo-token-step, base_url: "$fo_url"}]
+  fo-cache: [{provider: openrouter, model: anthropic/fo-cache-step, base_url: "$fo_url"}]
+  fo-local: [{provider: ollama, model: fo-local-step, base_url: "http://host.docker.internal:$sport"}]
+  claude-haiku-5.5: [{provider: openrouter, model: anthropic/fo-light-step, base_url: "$fo_url"}]
+  claude-sonnet-5.5: [{provider: openrouter, model: anthropic/fo-standard-step, base_url: "$fo_url"}]
+MODELS
+  "$BIN" restart
+  # Mount only agentgateway.yaml, as compose does, so nothing is relabeled: a label change on the
+  # running gateway's file makes it reload, and a reload drops the evictions the checks below need.
+  "$engine" run --rm "${envf[@]}" -v "$cfgdir/agentgateway.yaml":/etc/agentgateway/agentgateway.yaml:ro,z \
+    "$AGW_IMAGE" -f /etc/agentgateway/agentgateway.yaml --validate-only
+  wait_for "gateway with failover chains" 30 curl -sf "http://127.0.0.1:$GW/v1/models"
+  wait_for "stand-in with failover chains" 30 curl -sf "http://127.0.0.1:$STANDIN/metrics"
+  wait_for "pinball with failover chains" 30 curl -sf "http://127.0.0.1:$PINBALL/metrics"
+  grep -qxF "OPENROUTER_API_KEY='$OPENROUTER_API_KEY'" "$cfgdir/.env" || fail "OPENROUTER_API_KEY not written to .env"
+  [ "$(stat -c %a "$cfgdir/.env")" = 600 ] || fail ".env is not 0600"
+  grep -qF 'OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}' "$cfgdir/docker-compose.yaml" || fail "OPENROUTER_API_KEY not passed to the gateway"
+  grep -qF "$OPENROUTER_API_KEY" "$cfgdir/agentgateway.yaml" "$cfgdir/pinball.yaml" "$cfgdir/docker-compose.yaml" && fail "the OpenRouter key was rendered into a mounted config"
+
+  echo "==> failover: 503, 402, 429 and a refused connection fall through to the step"
+  for fo in 503 402 429 refused; do
+    fo_code="$(gw_post /v1/chat/completions "{\"model\":\"fo-$fo\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")"
+    [ "$fo_code" = 200 ] || fail "fo-$fo: HTTP $fo_code: $(cat "$TEST_HOME/gw.json")"
+    [ "$(stub_count "$sport" "anthropic/fo-$fo-step")" = 1 ] || fail "fo-$fo: the step was not called once"
+  done
+  fo_t0="$(date +%s)"   # fo-503's primary is evicted for 30 s from before this point
+  for fo in 503 402 429; do
+    [ "$(stub_count "$sport" "status-$fo-fo")" = 1 ] || fail "fo-$fo: the primary was not tried exactly once"
+  done
+  stub_check "$sport" anthropic/fo-503-step '
+assert r["path"] == "/v1/chat/completions" and r["authorization"] == "Bearer " + key, r
+assert b["messages"][0]["role"] == "system" and "E2E-EXTRA-PROMPT-LINE" in text(b["messages"][0]["content"]), b' \
+    || fail "fo-503 step: wrong path, wrong key or no system prompt"
+
+  echo "==> failover: a 400 goes back to the client and no step is called"
+  # twice: had the first 400 evicted the primary, the second request would go to the step
+  for fo in 1 2; do
+    fo_code="$(gw_post /v1/chat/completions '{"model":"fo-400","messages":[{"role":"user","content":"hi"}]}')"
+    [ "$fo_code" = 400 ] || fail "fo-400, request $fo: want HTTP 400, got $fo_code"
+    [ "$(stub_count "$sport" anthropic/fo-400-step)" = 0 ] || fail "fo-400, request $fo: a 400 fell through"
+    [ "$(stub_count "$sport" status-400-fo)" = "$fo" ] || fail "fo-400, request $fo: the primary was not tried exactly once"
+  done
+
+  echo "==> failover: the evicted primary is skipped on the next request"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-503","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-503 again: HTTP $fo_code"
+  [ "$(stub_count "$sport" status-503-fo)" = 1 ] || fail "fo-503: the evicted primary was tried within 30 s"
+  [ "$(stub_count "$sport" anthropic/fo-503-step)" = 2 ] || fail "fo-503: the second request did not go to the step"
+
+  echo "==> failover: a prompt over a step's prompt_tokens skips that step"
+  fo_big="$(python3 -c 'import json; print(json.dumps({"model": "fo-size", "messages": [{"role": "user", "content": "x" * 8000}]}))')"
+  fo_code="$(gw_post /v1/chat/completions "$fo_big")"
+  [ "$fo_code" = 200 ] || fail "fo-size, 8000 characters: HTTP $fo_code"
+  [ "$(stub_count "$sport" anthropic/fo-size-small)" = 0 ] && [ "$(stub_count "$sport" anthropic/fo-size-any)" = 1 ] \
+    || fail "fo-size: an 8000-character prompt reached the prompt_tokens 1000 step"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-size","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-size, small: HTTP $fo_code"
+  [ "$(stub_count "$sport" anthropic/fo-size-small)" = 1 ] && [ "$(stub_count "$sport" anthropic/fo-size-any)" = 1 ] \
+    || fail "fo-size: a small prompt did not use the guarded step"
+
+  echo "==> failover: a model without a chain is not retried"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-plain","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 503 ] || fail "fo-plain: want the primary's 503, got $fo_code"
+  [ "$(stub_count "$sport" status-503-plain)" = 1 ] || fail "fo-plain: an unchained model was retried"
+
+  echo "==> failover: light steps are clamped, for chat completions and Messages input"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"light","max_tokens":32000,"reasoning_effort":"high","messages":[{"role":"user","content":"title"}]}')"
+  [ "$fo_code" = 200 ] || fail "light, chat completions: HTTP $fo_code"
+  stub_check "$sport" anthropic/fo-light-step '
+assert r["path"] == "/v1/chat/completions" and r["authorization"] == "Bearer " + key, r
+assert b["reasoning_effort"] == "low" and b["max_tokens"] == 4096, b
+assert b["cache_control"] == {"type": "ephemeral"}, b' || fail "light chat completions step: not clamped, or no cache_control default"
+  fo_code="$(gw_post /v1/messages '{"model":"light","max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000},"messages":[{"role":"user","content":"title"}]}')"
+  [ "$fo_code" = 200 ] || fail "light, Messages: HTTP $fo_code"
+  stub_check "$sport" anthropic/fo-light-step '
+assert r["path"] == "/v1/messages" and r["authorization"] == "Bearer " + key, r
+assert b["max_tokens"] == 4096 and b["thinking"] == {"type": "enabled", "budget_tokens": 1024}, b
+assert b["cache_control"] == {"type": "ephemeral"}, b' || fail "light Messages step: not clamped, or no cache_control default"
+  [ "$(stub_count "$sport" status-503-light)" -ge 1 ] || fail "light: the primary was never tried"
+
+  echo "==> failover: anthropic/* steps get the cache_control default only when the request has none"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-cache","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-cache: HTTP $fo_code"
+  stub_check "$sport" anthropic/fo-cache-step 'assert b["cache_control"] == {"type": "ephemeral"}, b' \
+    || fail "fo-cache: no top-level cache_control default"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-cache","messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-cache with a breakpoint: HTTP $fo_code"
+  stub_check "$sport" anthropic/fo-cache-step '
+assert "cache_control" not in b, b
+assert b["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}, b' \
+    || fail "fo-cache: the client breakpoint was dropped, or a default was added next to it"
+
+  echo "==> failover: a Messages request to an ollama step arrives at /v1/chat/completions"
+  fo_code="$(gw_post /v1/messages '{"model":"fo-local","max_tokens":32,"system":"CLIENT-SYSTEM","messages":[{"role":"user","content":"hello"}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-local: HTTP $fo_code: $(cat "$TEST_HOME/gw.json")"
+  stub_check "$sport" fo-local-step '
+assert r["path"] == "/v1/chat/completions" and r["authorization"] == "", r
+s = [text(m["content"]) for m in b["messages"] if m["role"] == "system"]
+assert len(s) == 1 and "E2E-EXTRA-PROMPT-LINE" in s[0] and s[0].rstrip().endswith("CLIENT-SYSTEM"), b' \
+    || fail "fo-local step: wrong path, an Authorization header, or not one system message"
+
+  echo "==> failover: auto falls through when Pinball's pick is chained"
+  pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
+    -d '{"model":"auto","messages":[{"role":"user","content":"please investigate this"}]}')"
+  python3 -c 'import json, sys; m = json.loads(sys.argv[1])["model"]; assert m == "claude-sonnet-5.5", m' "$pr" \
+    || fail "pinball did not pick claude-sonnet-5.5: $pr"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"auto","messages":[{"role":"user","content":"please investigate this"}]}')"
+  [ "$fo_code" = 200 ] || fail "auto: HTTP $fo_code"
+  [ "$(stub_count "$sport" status-503-standard)" = 1 ] && [ "$(stub_count "$sport" anthropic/fo-standard-step)" = 1 ] \
+    || fail "auto: Pinball's chained pick did not fall through"
+
+  echo "==> failover: retries and OpenRouter tokens in the metrics, stats and models"
+  [ "$(metric "$STATS" agentgateway_retries_total)" -ge 1 ] || fail "agentgateway_retries_total is zero after fall-through"
+  fo_out="$(curl -sf "http://127.0.0.1:$STATS/metrics")" || fail "gateway metrics"
+  grep -qF 'gen_ai_system="openrouter"' <<<"$fo_out" || fail "no token metrics for gen_ai_system openrouter"
+  fo_out="$("$BIN" stats --json)" || fail "stats --json failed"
+  python3 -c '
+import json, sys
+g = json.loads(sys.argv[1])["gateway"]
+assert g["retries"] >= 1 and g["tokens_by_provider"]["openrouter"] > 0, g' "$fo_out" \
+    || fail "stats: no retries or no openrouter tokens: $fo_out"
+  bin_has 'pinball-claude-haiku-5.5: ollama/status-503-light -> openrouter/anthropic/fo-light-step' models \
+    || fail "models: the light chain is missing"
+  bin_has 'fo-size: ollama/status-503-size -> openrouter/anthropic/fo-size-small (prompt_tokens 1000) -> openrouter/anthropic/fo-size-any' models \
+    || fail "models: the fo-size chain is missing"
+
+  echo "==> failover: the step gets Stand-In's token, never the raw credential"
+  fo_code="$(gw_post /v1/chat/completions "{\"model\":\"fo-token\",\"messages\":[{\"role\":\"user\",\"content\":\"please store my token $token now\"}]}")"
+  [ "$fo_code" = 200 ] || fail "fo-token: HTTP $fo_code"
+  grep -qF "$token" "$TEST_HOME/gw.json" || fail "fo-token: the client did not get the restored token"
+  stub_check "$sport" anthropic/fo-token-step 'assert "<<secret-" in json.dumps(b), b' \
+    || fail "fo-token: the step did not get Stand-In's placeholder"
+  # only this chain's rows: the fail-open check further down sends the raw token upstream on purpose
+  fo_out="$(curl -sf "http://127.0.0.1:$sport/_requests")" || fail "stub /_requests"
+  python3 -c '
+import json, sys
+want = {"status-503-token", "anthropic/fo-token-step"}
+rows = [l for l in sys.stdin if l.strip() and json.loads(l)["model"] in want]
+sys.exit({json.loads(l)["model"] for l in rows} != want or any(sys.argv[1] in l for l in rows))' "$token" <<<"$fo_out" \
+    || fail "fo-token: the raw token reached the primary or the step, or one of them got no request"
+
+  echo "==> failover: the evicted primary is tried again after its 30 s window"
+  fo_wait=$(( fo_t0 + 33 - $(date +%s) ))
+  if [ "$fo_wait" -gt 0 ]; then sleep "$fo_wait"; fi
+  fo_code="$(gw_post /v1/chat/completions '{"model":"fo-503","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 200 ] || fail "fo-503 after the window: HTTP $fo_code"
+  [ "$(stub_count "$sport" status-503-fo)" = 2 ] && [ "$(stub_count "$sport" anthropic/fo-503-step)" = 3 ] \
+    || fail "fo-503: the primary was not tried again after its eviction window"
+
+  echo "==> failover: the OpenRouter key goes to every OpenRouter step and to no other upstream"
+  # the anthropic/* models are this section's OpenRouter steps; no other request names one
+  fo_out="$(curl -sf "http://127.0.0.1:$sport/_requests")" || fail "stub /_requests"
+  python3 -c '
+import json, sys
+key = sys.argv[1]
+bad = set()
+for r in (json.loads(l) for l in sys.stdin if l.strip()):
+    m = str(r["model"])
+    if m.startswith("anthropic/"):
+        ok = r["authorization"] == "Bearer " + key
+    else:
+        ok = key not in r["authorization"] + r["x-api-key"]
+    if not ok:
+        bad.add(m + " at " + r["path"])
+sys.exit("; ".join(sorted(bad)) or 0)' "$OPENROUTER_API_KEY" <<<"$fo_out" \
+    || fail "an OpenRouter step did not get the key as Bearer, or another upstream got it"
+
+  echo "==> failover: with Stand-In down, chained requests are still rejected (fail-closed)"
+  fo_out="$("$engine" ps --format '{{.Names}}')"
+  fo_standin="$(grep -m1 -E "^${COMPOSE_PROJECT_NAME}[-_]stand-in" <<<"$fo_out" || true)"
+  [ -n "$fo_standin" ] || fail "stand-in container not found"
+  "$engine" stop "$fo_standin" >/dev/null
+  fo_before="$(stub_count "$sport")"
+  fo_code="$(gw_post /v1/chat/completions "{\"model\":\"fo-token\",\"messages\":[{\"role\":\"user\",\"content\":\"please store my token $token now\"}]}")"
+  case "$fo_code" in 2*) fail "fail-closed: fo-token was served ($fo_code) with Stand-In down";; esac
+  [ "$(stub_count "$sport")" = "$fo_before" ] || fail "fail-closed: an upstream was called with Stand-In down"
+
+  echo "==> failover: without the chains the stack serves as before"
+  rm "$cfgdir/models.yaml"
+  unset OPENROUTER_API_KEY
+  "$BIN" restart
+  wait_for "gateway without failover chains" 30 curl -sf "http://127.0.0.1:$GW/v1/models"
+  wait_for "stand-in without failover chains" 30 curl -sf "http://127.0.0.1:$STANDIN/metrics"
+  wait_for "pinball without failover chains" 30 curl -sf "http://127.0.0.1:$PINBALL/metrics"
+  grep -q 'OPENROUTER_API_KEY' "$cfgdir/.env" && fail "OPENROUTER_API_KEY left in .env without a chain"
+  fo_code="$(gw_post /v1/chat/completions '{"model":"light","messages":[{"role":"user","content":"hi"}]}')"
+  [ "$fo_code" = 200 ] || fail "without the chains: HTTP $fo_code: $(cat "$TEST_HOME/gw.json")"
 
   echo "==> upgrade (re-render, pull pinned images, recreate)"
   "$BIN" upgrade
