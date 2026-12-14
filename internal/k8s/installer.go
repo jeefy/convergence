@@ -5,9 +5,11 @@ import (
 	"embed"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -56,7 +58,10 @@ type ClusterOptions struct {
 	ServiceMonitorLabels []string
 	MonitoringNamespace  string
 	PassthroughSecret    string // existing Secret whose keys are the passthrough api_key_env names
-	DryRun               bool
+	// PassthroughKeys is set by RenderManifests: the PassthroughSecret keys the
+	// rendered gateway reads (passthrough, OpenRouter and failover step keys).
+	PassthroughKeys []string
+	DryRun          bool
 
 	ImageAgentGateway string
 	ImageStandIn      string
@@ -200,7 +205,22 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 			return "", fmt.Errorf("models.yaml: pinball model %s: provider %s is not available on this cluster install", m.PinballName, m.UpstreamProvider)
 		}
 	}
+	failover, err := models.ParseFailover(imagesRaw)
+	if err != nil {
+		return "", err
+	}
+	for _, k := range slices.Sorted(maps.Keys(failover)) {
+		for i, s := range failover[k] {
+			if (s.Provider == models.UpstreamOllama && s.BaseURL == "") || (s.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
+				return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider %s is not available on this cluster install", k, i, s.Provider)
+			}
+		}
+	}
+	if err := res.ApplyFailover(failover, "", opts.DiscoverModels); err != nil {
+		return "", err
+	}
 	data := newTemplateData(opts, res)
+	opts.PassthroughKeys = data.KeyEnvs
 	if opts.StandinPatternsFile != "" {
 		raw, err := os.ReadFile(opts.StandinPatternsFile)
 		if err != nil {

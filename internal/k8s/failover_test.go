@@ -1,0 +1,163 @@
+package k8s
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jeefy/convergence/internal/prompts"
+	"gopkg.in/yaml.v3"
+)
+
+const failoverTok = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// TestClusterFailoverRules applies the passthrough cluster rules to failover
+// steps, and the models package checks run on a cluster install too.
+func TestClusterFailoverRules(t *testing.T) {
+	for name, tc := range map[string]struct{ provider, file, want string }{
+		"ollama without base_url": {"copilot", "failover:\n  claude-haiku-5.5: [{provider: ollama, model: m}]\n",
+			"models.yaml: failover.claude-haiku-5.5[0]: provider ollama is not available on this cluster install"},
+		"copilot on direct": {"direct", "failover:\n  claude-haiku-5.5:\n    - {provider: openrouter, model: a/b}\n    - {provider: copilot, model: gpt-x}\n",
+			"models.yaml: failover.claude-haiku-5.5[1]: provider copilot is not available on this cluster install"},
+		"unknown key": {"copilot", "failover:\n  nope: [{provider: openrouter, model: a/b}]\n",
+			"models.yaml: failover.nope: not a Pinball model or passthrough name"},
+		"auth on a step": {"copilot", "failover:\n  claude-haiku-5.5: [{provider: anthropic, model: c, api_key_env: K, auth: oauth}]\n",
+			"auth is not supported on failover steps"},
+		"keyless openai on copilot": {"copilot", "failover:\n  claude-haiku-5.5: [{provider: openai, model: gpt-x}]\n",
+			"models.yaml: failover.claude-haiku-5.5[0]: provider openai needs api_key_env unless provider is direct"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: tc.provider, CopilotToken: failoverTok, OpenAIKey: "k", AnthropicKey: "k", ModelsFile: modelsFile(t, tc.file)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	ok := modelsFile(t, "failover:\n  claude-sonnet-5.5: [{provider: copilot, model: gpt-x}, {provider: ollama, model: m, base_url: 'http://llm-host:8081'}]\n")
+	if _, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: ok}); err != nil {
+		t.Errorf("copilot step with --provider copilot and ollama step with base_url: %v", err)
+	}
+	// Keys are checked in sorted order, so the first error is stable. Map
+	// order is random, so render often enough to see a regression.
+	two := modelsFile(t, "failover:\n  claude-sonnet-5.5: [{provider: ollama, model: m}]\n  claude-haiku-5.5: [{provider: ollama, model: m}]\n")
+	for range 20 {
+		_, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: two})
+		if err == nil || !strings.Contains(err.Error(), "failover.claude-haiku-5.5[0]") {
+			t.Fatalf("err = %v, want the first key in sorted order", err)
+		}
+	}
+}
+
+// TestClusterFailoverKeys: step keys come from the passthrough Secret, and
+// RenderManifests reports them for the install pre-check.
+func TestClusterFailoverKeys(t *testing.T) {
+	f := modelsFile(t, "failover:\n  claude-opus-5.5:\n    - {provider: openrouter, model: anthropic/claude-opus-5.5}\n    - {provider: openai, model: gpt-x, base_url: 'https://llm.example/v1', api_key_env: EXAMPLE_KEY}\n")
+	for secret, name := range map[string]string{"": "convergence-passthrough", "llm-keys": "llm-keys"} {
+		opts := &ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: f, PassthroughSecret: secret}
+		out, err := RenderManifests(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"EXAMPLE_KEY", "OPENROUTER_API_KEY"}; !slices.Equal(opts.PassthroughKeys, want) {
+			t.Errorf("PassthroughKeys = %v, want %v", opts.PassthroughKeys, want)
+		}
+		for _, k := range opts.PassthroughKeys {
+			if !strings.Contains(out, "- name: "+k+"\n              valueFrom:\n                secretKeyRef:\n                  name: "+name+"\n                  key: "+k) {
+				t.Errorf("%s must come from the passthrough Secret %s", k, name)
+			}
+		}
+		for _, want := range []string{
+			"- name: openrouter-direct\n          provider: openrouter\n",
+			"- name: openai-ep1\n          provider: openAI\n          params:\n            baseUrl: https://llm.example/v1\n            apiKey: \"${EXAMPLE_KEY}\"",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+	}
+	plain := &ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok}
+	if _, err := RenderManifests(plain); err != nil || len(plain.PassthroughKeys) != 0 {
+		t.Errorf("no models file: PassthroughKeys = %v, err = %v", plain.PassthroughKeys, err)
+	}
+}
+
+// TestClusterFailoverDiscover: with --discover-models a Pinball pick outside
+// the pool goes to the discovered model, which has no chain, so only requests
+// without a pick are retried on the chained fallback.
+func TestClusterFailoverDiscover(t *testing.T) {
+	f := modelsFile(t, "failover:\n  claude-sonnet-5.5: [{provider: openrouter, model: anthropic/claude-sonnet-5.5}]\n")
+	clause := map[bool]string{
+		false: `!(default(extauthz.model, "") in [`,
+		true:  `default(extauthz.model, "") == ""`,
+	}
+	for _, discover := range []bool{false, true} {
+		cfg := cfgData(t, &ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, DiscoverModels: discover, ModelsFile: f})
+		var doc struct {
+			LLM struct{ Policies map[string]any }
+		}
+		if err := yaml.Unmarshal([]byte(cfg), &doc); err != nil {
+			t.Fatal(err)
+		}
+		retry, _ := doc.LLM.Policies["retry"].(map[string]any)
+		precondition, _ := retry["precondition"].(string)
+		if !strings.Contains(precondition, clause[discover]) || strings.Contains(precondition, clause[!discover]) {
+			t.Errorf("discover %v: precondition = %q", discover, precondition)
+		}
+	}
+}
+
+// TestClusterFailoverRendering checks the shape the golden pins: chained
+// public names are virtual models over internal failover/ members, and every
+// member carries the health rule.
+func TestClusterFailoverRendering(t *testing.T) {
+	cfg := cfgData(t, &ClusterOptions{
+		Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, StandinSalt: goldenSalt,
+		SystemPrompt: prompts.Settings{Enabled: true, Defaults: new(bool), Extra: "Be brief."},
+		ModelsFile:   modelsFile(t, goldenFailoverFile),
+	})
+	var doc struct {
+		LLM struct {
+			Policies      map[string]any
+			Models        []map[string]any
+			VirtualModels []map[string]any `yaml:"virtualModels"`
+		}
+	}
+	if err := yaml.Unmarshal([]byte(cfg), &doc); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := doc.LLM.Policies["retry"].(map[string]any)
+	precondition, _ := retry["precondition"].(string)
+	if retry["attempts"] != 2 || retry["backoff"] != "200ms" || !strings.Contains(precondition, `"pinball-claude-haiku-5.5"`) {
+		t.Errorf("retry = %v", retry)
+	}
+	vms := map[string]bool{}
+	for _, v := range doc.LLM.VirtualModels {
+		name, _ := v["name"].(string)
+		vms[name] = true
+	}
+	for _, m := range doc.LLM.Models {
+		name, _ := m["name"].(string)
+		_, health := m["health"]
+		member := strings.HasPrefix(name, "failover/")
+		if health != member {
+			t.Errorf("%s: health = %v, want %v", name, health, member)
+		}
+		if member && m["visibility"] != "internal" {
+			t.Errorf("%s must be internal", name)
+		}
+		if _, ok := m["transformation"]; !ok {
+			t.Errorf("%s has no system prompt transformation", name)
+		}
+		if vms[name] {
+			t.Errorf("%s is both a model and a virtual model", name)
+		}
+	}
+	for _, public := range []string{"pinball-claude-haiku-5.5", "claude-haiku-5.5", "pinball-claude-sonnet-5.5", "pinball-gemini-4-neon", "failover/claude-haiku-5.5/all"} {
+		if !vms[public] {
+			t.Errorf("%s must be a virtual model", public)
+		}
+	}
+	if !strings.Contains(cfg, "- name: pinball-claude-opus-5.5\n") || !strings.Contains(cfg, "- name: or-stub\n") {
+		t.Error("unchained models keep their names")
+	}
+}

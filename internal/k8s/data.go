@@ -18,6 +18,8 @@ type entry struct {
 
 type templateData struct {
 	Passthrough []entry
+	// Steps are the concrete models of the failover chains (Resolved.FailoverModels).
+	Steps []entry
 	*ClusterOptions
 	R             *models.Resolved
 	Entries       []entry
@@ -63,6 +65,9 @@ func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {
 	}
 	for _, p := range res.Passthrough {
 		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth, Transform: res.PassthroughTransform(p)})
+	}
+	for _, s := range res.FailoverModels() {
+		d.Steps = append(d.Steps, entry{Name: s.Name, Ref: s.Ref(refFor(s.Provider)), Upstream: s.Model, Transform: s.Transform})
 	}
 	return d
 }
