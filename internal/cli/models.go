@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -34,7 +36,9 @@ var modelsCmd = &cobra.Command{
 	Short: "Show the active pinball tier -> upstream model mapping",
 	Long: `Prints which upstream model serves each pinball tier for the configured
 provider. Defaults come from the binary; override per provider in
-~/.convergence/models.yaml (see 'convergence models init').`,
+~/.convergence/models.yaml (see 'convergence models init'). Failover chains
+from the models.yaml failover: block follow the table, each listing the
+models the gateway tries in order.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.LoadConfig()
 		if err != nil {
@@ -54,8 +58,60 @@ provider. Defaults come from the binary; override per provider in
 		for _, m := range res.Models {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s/%s\n", m.Tier, m.PinballName, m.UpstreamProvider, m.UpstreamModel)
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		return printFailover(cmd.OutOrStdout(), res)
 	},
+}
+
+// printFailover lists each failover chain: the public model name, then the
+// models the gateway tries in order, starting with the primary. It writes
+// nothing when models.yaml has no failover: block. The section is built in
+// memory first, so a chain without a primary fails before any output.
+func printFailover(out io.Writer, res *models.Resolved) error {
+	if len(res.Failover) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("\nFAILOVER\n")
+	for _, c := range res.Failover {
+		primary, err := chainPrimary(res, c)
+		if err != nil {
+			return err
+		}
+		hops := []string{primary}
+		for _, s := range c.Steps {
+			hop := s.Provider + "/" + s.Model
+			if s.PromptTokens > 0 {
+				hop += fmt.Sprintf(" (prompt_tokens %d)", s.PromptTokens)
+			}
+			hops = append(hops, hop)
+		}
+		fmt.Fprintf(&b, "%s: %s\n", c.Public, strings.Join(hops, " -> "))
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+// chainPrimary returns provider/model of the model a chain tries first: the
+// Pinball model for a pinball-<name> chain, else the passthrough entry. Chain
+// validation guarantees the entry exists, so an error means a bug there.
+func chainPrimary(res *models.Resolved, c models.Chain) (string, error) {
+	if c.Pinball {
+		for _, m := range res.Models {
+			if m.PinballName == c.Key {
+				return m.UpstreamProvider + "/" + m.UpstreamModel, nil
+			}
+		}
+		return "", fmt.Errorf("failover chain %s: no Pinball model %s", c.Public, c.Key)
+	}
+	for _, p := range res.Passthrough {
+		if p.Name == c.Key {
+			return p.Provider + "/" + p.Model, nil
+		}
+	}
+	return "", fmt.Errorf("failover chain %s: no passthrough %s", c.Public, c.Key)
 }
 
 var modelsInitCmd = &cobra.Command{
