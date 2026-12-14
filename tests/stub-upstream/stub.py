@@ -1,12 +1,18 @@
 """OpenAI-compatible stub upstream (stdlib only). Echoes the last user message.
-Records every received request body to /data/received.log (one JSON per line)
+Records every received request body to /tmp/received.log (one JSON per line)
 and serves it at GET /_received. Anthropic /messages requests are logged only as
-auth headers, to /tmp/headers.log (GET /_headers)."""
-import json, sys
+auth headers, to /tmp/headers.log (GET /_headers). Every POST with a JSON object
+body, /messages included, is also logged with its path, model, auth headers and
+body to /tmp/requests.log (GET /_requests). A model whose name starts with
+status-NNN, NNN a 4xx or 5xx code, answers HTTP NNN."""
+import json, re, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = "/tmp/received.log"
 HLOG = "/tmp/headers.log"
+REQLOG = "/tmp/requests.log"
+LOGS = {"/_received": LOG, "/_headers": HLOG, "/_requests": REQLOG}
+STATUS = re.compile(r"^status-([45][0-9]{2})(?![0-9])")
 
 
 class H(BaseHTTPRequestHandler):
@@ -26,9 +32,9 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/models") or self.path == "/api/tags":
             m = [{"id": "stub", "object": "model"}]
             self._send(200, json.dumps({"object": "list", "data": m, "models": [{"name": "stub"}]}).encode())
-        elif self.path in ("/_received", "/_headers"):
+        elif self.path in LOGS:
             try:
-                data = open(LOG if self.path == "/_received" else HLOG, "rb").read()
+                data = open(LOGS[self.path], "rb").read()
             except FileNotFoundError:
                 data = b""
             self._send(200, data, "text/plain")
@@ -45,6 +51,19 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(raw)
         except ValueError:
             return self._send(400, b'{"error":"bad json"}')
+        if not isinstance(req, dict):
+            return self._send(400, b'{"error":"not an object"}')
+        # every path, Messages included, written before the reply: the failover e2e
+        # reads it as soon as its request returns, to see which upstream got what
+        entry = {k: self.headers.get(k, "") for k in ("authorization", "x-api-key")}
+        entry.update(path=self.path, model=req.get("model", ""), body=req)
+        with open(REQLOG, "a") as f:
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+        status = STATUS.match(str(entry["model"]))
+        if status:
+            # failure mode picked by model name, e.g. status-503-primary answers 503
+            err = {"error": {"message": "stub status " + status.group(1), "type": "stub"}}
+            return self._send(int(status.group(1)), json.dumps(err).encode())
         if self.path.rstrip("/").endswith("/messages"):
             # Anthropic Messages (passthrough endpoints with provider anthropic)
             h = {k: self.headers.get(k, "") for k in ("authorization", "x-api-key", "anthropic-beta")}
