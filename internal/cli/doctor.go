@@ -25,7 +25,7 @@ var doctorCmd = &cobra.Command{
 	Use:   "doctor",
 	Short: "Diagnose the local stack end to end",
 	Long: `Runs self-checks (config, engine, services, ports, Stand-In, Pinball, provider,
-fail mode). Exits 1 if any check FAILs.
+provider keys, Ollama models, fail mode, skills). Exits 1 if any check FAILs.
 
 --e2e additionally sends ONE tiny real request (model "auto", max_tokens 16)
 containing a fake GitHub token through the gateway. With a real provider this

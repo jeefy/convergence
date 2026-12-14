@@ -961,3 +961,73 @@ func TestImagesRendered(t *testing.T) {
 		t.Error("want error for images without provider copilot")
 	}
 }
+
+func TestReadEnv(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := ReadEnv(filepath.Join(dir, "missing")); err != nil || len(got) != 0 {
+		t.Fatalf("missing file: %v, %v", got, err)
+	}
+	if _, err := ReadEnv(dir); err == nil || !strings.HasPrefix(err.Error(), "reading .env: ") {
+		t.Fatalf("reading a directory: got %v, want a .env read error", err)
+	}
+	p := filepath.Join(dir, EnvFile)
+	if err := os.WriteFile(p, []byte("# comment\nA='x'\r\nB=''\r\nC='y=z'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadEnv(p)
+	if err != nil || len(got) != 3 || got["A"] != "x" || got["B"] != "" || got["C"] != "y=z" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// An existing .env that cannot be read stops the render instead of blanking
+// the passthrough keys it holds.
+func TestRenderReportsAnUnreadableEnv(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, EnvFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderAssets(config.DefaultConfig(), dir); err == nil || !strings.HasPrefix(err.Error(), "reading .env: ") {
+		t.Fatalf("got %v, want the .env read error", err)
+	}
+}
+
+// ReadEnv reads back what RenderAssets writes. A render without the export
+// keeps a passthrough key from the existing .env, and an export replaces it.
+func TestReadEnvRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	y := "passthrough:\n  glm-5.2: {provider: ollama, model: glm-5.2, base_url: 'https://ollama.com', api_key_env: OLLAMA_CLOUD_KEY}\n"
+	if err := os.WriteFile(filepath.Join(dir, "models.yaml"), []byte(y), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Provider, cfg.StandinSalt, cfg.AnthropicKey = config.ProviderDirect, salt, anthropicKey
+	t.Setenv("OLLAMA_CLOUD_KEY", "fake-cloud-key")
+	if err := RenderAssets(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OLLAMA_CLOUD_KEY", "")
+	if err := RenderAssets(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadEnv(filepath.Join(dir, EnvFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"STANDIN_SALT": salt, "ANTHROPIC_API_KEY": anthropicKey, "OPENAI_API_KEY": "", "OLLAMA_CLOUD_KEY": "fake-cloud-key"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d keys, want %d: %q", len(got), len(want), got)
+	}
+	t.Setenv("OLLAMA_CLOUD_KEY", "fake-rotated-key")
+	if err := RenderAssets(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadEnv(filepath.Join(dir, EnvFile)); err != nil || got["OLLAMA_CLOUD_KEY"] != "fake-rotated-key" {
+		t.Errorf("after an export: OLLAMA_CLOUD_KEY = %q, %v, want the exported key", got["OLLAMA_CLOUD_KEY"], err)
+	}
+}

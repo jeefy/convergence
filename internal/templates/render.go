@@ -3,7 +3,9 @@ package templates
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -178,7 +180,11 @@ func RenderAssetsWithSocket(cfg *config.Config, targetDir, engineName, socket st
 		}
 	}
 	envPath := filepath.Join(targetDir, EnvFile)
-	return writeFile(envPath, append(RenderEnv(cfg), passthroughEnv(res.KeyEnvs(), envPath)...), 0o600)
+	keys, err := passthroughEnv(res.KeyEnvs(), envPath)
+	if err != nil {
+		return err
+	}
+	return writeFile(envPath, append(RenderEnv(cfg), keys...), 0o600)
 }
 
 // RenderEnv returns the compose .env content carrying every secret.
@@ -207,15 +213,12 @@ func RenderEnv(cfg *config.Config) []byte {
 
 // passthroughEnv renders .env lines for passthrough api_key_env names: value from
 // the current environment, else kept from the existing .env (so restart/upgrade
-// do not blank a key), else empty.
-func passthroughEnv(names []string, envPath string) []byte {
-	old := map[string]string{}
-	if b, err := os.ReadFile(envPath); err == nil {
-		for _, l := range strings.Split(string(b), "\n") {
-			if k, v, ok := strings.Cut(l, "="); ok {
-				old[k] = strings.TrimSuffix(strings.TrimPrefix(v, "'"), "'")
-			}
-		}
+// do not blank a key), else empty. An existing .env that cannot be read is an
+// error rather than a reason to blank every key.
+func passthroughEnv(names []string, envPath string) ([]byte, error) {
+	old, err := ReadEnv(envPath)
+	if err != nil {
+		return nil, err
 	}
 	var b bytes.Buffer
 	for _, n := range names {
@@ -225,7 +228,26 @@ func passthroughEnv(names []string, envPath string) []byte {
 		}
 		fmt.Fprintf(&b, "%s='%s'\n", n, v)
 	}
-	return b.Bytes()
+	return b.Bytes(), nil
+}
+
+// ReadEnv parses the KEY='value' lines RenderAssets writes to a .env file. A
+// missing file is an empty map, not an error.
+func ReadEnv(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading .env: %w", err)
+	}
+	env := map[string]string{}
+	for _, l := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(l, "\r"), "="); ok {
+			env[k] = strings.TrimSuffix(strings.TrimPrefix(v, "'"), "'")
+		}
+	}
+	return env, nil
 }
 
 // writeFile writes data and enforces perm even if the file already existed.
