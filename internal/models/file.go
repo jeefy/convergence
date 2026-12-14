@@ -106,7 +106,7 @@ func StarterFile() string {
 	var b strings.Builder
 	b.WriteString("# convergence model overrides: provider -> pinball model -> upstream model.\n")
 	b.WriteString("# Uncomment and edit only what you want to change; everything else uses the defaults.\n")
-	b.WriteString("# direct: prefix with anthropic: (default) or openai:. Gemini is not supported in v0.1.\n")
+	b.WriteString("# direct: prefix with anthropic: (default) or openai:. Any provider: openrouter:<vendor>/<model>.\n")
 	b.WriteString("# Check the result with: convergence models\n")
 	provs := []config.ProviderType{config.ProviderCopilot, config.ProviderDirect, config.ProviderOllama}
 	for _, p := range provs {

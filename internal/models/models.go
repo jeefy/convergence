@@ -208,7 +208,7 @@ func build(provider config.ProviderType, slots []slot, mapping map[string]string
 		}
 		family, model, err := splitSpec(provider, spec)
 		if err != nil {
-			return nil, fmt.Errorf("models.yaml %s/%s: %w", provider, s.name, err)
+			return nil, fmt.Errorf("models.yaml: %s/%s: %w", provider, s.name, err)
 		}
 		tokens := s.tokens
 		if provider == config.ProviderOllama {
@@ -230,16 +230,11 @@ func splitSpec(provider config.ProviderType, spec string) (family, model string,
 	fam, m, found := strings.Cut(spec, ":")
 	if found {
 		switch fam {
-		case "anthropic":
-			return UpstreamAnthropic, m, nil
-		case "openai":
-			return UpstreamOpenAI, m, nil
-		case "ollama":
-			return UpstreamOllama, m, nil
-		case "copilot":
-			return UpstreamCopilot, m, nil
-		case "openrouter":
-			return UpstreamOpenRouter, m, nil
+		case UpstreamAnthropic, UpstreamOpenAI, UpstreamOllama, UpstreamCopilot, UpstreamOpenRouter:
+			if m = strings.TrimSpace(m); m == "" {
+				return "", "", fmt.Errorf("empty model after %q", fam+":")
+			}
+			return fam, m, nil
 		}
 	}
 
@@ -273,7 +268,7 @@ func validateOverrides(o Overrides) error {
 	sort.Strings(provs)
 	for _, p := range provs {
 		if _, err := config.ParseProvider(p); err != nil {
-			return fmt.Errorf("models.yaml: %w (Gemini and other providers are not supported in v0.1)", err)
+			return fmt.Errorf("models.yaml: %w; set OpenRouter and other upstreams per model, for example openrouter:<vendor>/<model>", err)
 		}
 		for name, v := range o[p] {
 			if !known[name] {
@@ -286,7 +281,7 @@ func validateOverrides(o Overrides) error {
 			if err != nil {
 				return fmt.Errorf("models.yaml: %w", err)
 			}
-			if _, _, err := splitSpec(provType, v); err != nil {
+			if _, _, err := splitSpec(provType, strings.TrimSpace(v)); err != nil {
 				return fmt.Errorf("models.yaml: %s/%s: %w", p, name, err)
 			}
 		}

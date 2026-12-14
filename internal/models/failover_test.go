@@ -63,11 +63,38 @@ func TestParseFailoverRejects(t *testing.T) {
 		"reserved env":   {"failover:\n  a: [{provider: openai, model: m, api_key_env: OPENAI_API_KEY}]\n", `failover.a[0]: api_key_env "OPENAI_API_KEY" must be an env var NAME`},
 		"copilot url":    {"failover:\n  a: [{provider: copilot, model: m, base_url: 'https://x'}]\n", "failover.a[0]: base_url/api_key_env are not supported for provider copilot"},
 		"outside anchor": {"passthrough:\n  b: &b {provider: copilot, model: m}\nfailover:\n  a: [*b]\n", "anchors used inside failover: must be defined inside it"},
+		// yaml.v3 would drop these items, so the next step's error would name item 0.
+		"null step":       {"failover:\n  a: [" + step + ", ~]\n", `models.yaml: failover.a[1]: empty step (~, or a "-" with nothing after it)`},
+		"commented step":  {"failover:\n  a:\n    - # " + step + "\n    - {provider: gemini, model: m}\n", "failover.a[0]: empty step"},
+		"user in url":     {"failover:\n  a: [{provider: openai, model: m, base_url: 'https://sk-abc@llm.example/v1', api_key_env: K}]\n", "models.yaml: failover.a[0]: base_url must not contain credentials (put the key in the env var api_key_env names)"},
+		"password in url": {"failover:\n  a: [{provider: ollama, model: m, base_url: 'http://u:p@llm-host:8081'}]\n", "failover.a[0]: base_url must not contain credentials"},
+		"only a password": {"failover:\n  a: [{provider: ollama, model: m, base_url: 'http://:sk-abc@llm-host:8081'}]\n", "failover.a[0]: base_url must not contain credentials"},
+		"padded url":      {"failover:\n  a: [{provider: ollama, model: m, base_url: ' https://k@llm-host '}]\n", "failover.a[0]: base_url must not contain credentials"},
 	} {
 		_, err := ParseFailover([]byte(tc.yaml))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, tc.want)
 		}
+	}
+	// Chains are checked in sorted key order, so the first error is stable.
+	// b is listed first: Go usually iterates a small map in insertion order,
+	// so an unsorted loop would report b on most of the 20 parses.
+	for range 20 {
+		if _, err := ParseFailover([]byte("failover:\n  b: []\n  a: []\n")); err == nil || !strings.Contains(err.Error(), "failover.a:") {
+			t.Fatalf("got %v, want the first key in sorted order", err)
+		}
+	}
+}
+
+// TestOAuthNeedsItsOwnKey: the shared OpenRouter provider reads
+// OPENROUTER_API_KEY, so a subscription token there would reach OpenRouter.
+func TestOAuthNeedsItsOwnKey(t *testing.T) {
+	_, err := ParsePassthrough([]byte("passthrough:\n  sub: {provider: anthropic, model: m, api_key_env: OPENROUTER_API_KEY, auth: oauth}\n"))
+	if want := "models.yaml: passthrough.sub: auth: oauth needs its own api_key_env, not OPENROUTER_API_KEY (the shared OpenRouter provider reads it)"; err == nil || err.Error() != want {
+		t.Errorf("got %v, want %q", err, want)
+	}
+	if _, err := ParsePassthrough([]byte("passthrough:\n  or: {provider: openai, model: m, base_url: 'https://openrouter.ai/api/v1', api_key_env: OPENROUTER_API_KEY}\n")); err != nil {
+		t.Errorf("an entry without auth may use the OpenRouter key: %v", err)
 	}
 }
 
@@ -182,6 +209,9 @@ func TestApplyFailoverRejects(t *testing.T) {
 		"shared anthropic": {&Resolved{Provider: config.ProviderCopilot, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamAnthropic, Model: "m"}}}}, "failover.x[0]: provider anthropic needs api_key_env unless provider is direct"},
 		"shared openai":    {&Resolved{Provider: config.ProviderOllama, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamOpenAI, Model: "m"}}}}, "failover.x[0]: provider openai needs api_key_env unless provider is direct"},
 		"oauth token":      {&Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}, {Name: "sub", Provider: UpstreamAnthropic, Model: "m", KeyEnv: "SUB_TOKEN", Auth: AuthOAuth, Endpoint: "anthropic-ep1"}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamAnthropic, Model: "m", KeyEnv: "SUB_TOKEN"}}}}, "failover.x[0]: api_key_env SUB_TOKEN is an auth: oauth passthrough's token"},
+		// copilot-api runs only under provider copilot.
+		"copilot on direct": {&Resolved{Provider: config.ProviderDirect, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamAnthropic}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamCopilot, Model: "m"}}}}, "models.yaml: failover.x[0]: provider copilot is only available when provider is copilot"},
+		"copilot on ollama": {&Resolved{Provider: config.ProviderOllama, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamOllama}}}, Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamCopilot, Model: "m"}}}}, "failover.x[0]: provider copilot is only available when provider is copilot"},
 	} {
 		if err := tc.res.ApplyFailover(tc.f, "", false); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", name, err, tc.want)
@@ -228,6 +258,7 @@ failover:
 		"direct":           {config.ProviderDirect, Passthrough{Provider: UpstreamAnthropic, Model: "m"}},
 		"own key":          {config.ProviderCopilot, Passthrough{Provider: UpstreamOpenAI, Model: "m", KeyEnv: "STEP_KEY"}},
 		"keyless base_url": {config.ProviderOllama, Passthrough{Provider: UpstreamOpenAI, Model: "m", BaseURL: "http://llm-host:8081/v1"}},
+		"copilot":          {config.ProviderCopilot, Passthrough{Provider: UpstreamCopilot, Model: "m"}},
 	} {
 		res := &Resolved{Provider: tc.prov, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}
 		if err := res.ApplyFailover(Failover{"x": {{Passthrough: tc.step}}}, "", false); err != nil {

@@ -144,6 +144,10 @@ func checkEntry(where string, e passthroughEntry) (Passthrough, error) {
 		if p.Provider != UpstreamAnthropic || p.KeyEnv == "" {
 			return Passthrough{}, fmt.Errorf("models.yaml: %s: auth: oauth needs provider anthropic and api_key_env", where)
 		}
+		if p.KeyEnv == OpenRouterKeyEnv {
+			// openrouter-direct would send the subscription token to OpenRouter.
+			return Passthrough{}, fmt.Errorf("models.yaml: %s: auth: oauth needs its own api_key_env, not %s (the shared OpenRouter provider reads it)", where, OpenRouterKeyEnv)
+		}
 	default:
 		return Passthrough{}, fmt.Errorf("models.yaml: %s: unknown auth %q (want oauth)", where, p.Auth)
 	}

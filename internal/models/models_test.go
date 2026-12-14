@@ -75,6 +75,39 @@ func TestResolve_rejectsBadOverrides(t *testing.T) {
 			t.Errorf("%s: expected error", name)
 		}
 	}
+	gemini := cases["gemini provider"]
+	if _, err := Resolve(config.ProviderCopilot, &gemini); err == nil || err.Error() != `models.yaml: unknown provider "gemini" (want copilot, direct or ollama); set OpenRouter and other upstreams per model, for example openrouter:<vendor>/<model>` {
+		t.Errorf("gemini provider: got %v", err)
+	}
+}
+
+// TestSplitSpecTrimsTheModel: the model after a family prefix is trimmed, and
+// an empty one is an error rather than an empty upstream model. Validation
+// trims the spec as build does, so a padded spec works under every provider.
+func TestSplitSpecTrimsTheModel(t *testing.T) {
+	for _, p := range []config.ProviderType{config.ProviderCopilot, config.ProviderDirect} {
+		o := Overrides{string(p): {"claude-haiku-5.5": " openrouter: anthropic/claude-haiku-5.5 "}}
+		r, err := Resolve(p, &o)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		for _, m := range r.Models {
+			if m.PinballName == "claude-haiku-5.5" && (m.UpstreamProvider != UpstreamOpenRouter || m.UpstreamModel != "anthropic/claude-haiku-5.5") {
+				t.Errorf("%s: model = %+v", p, m)
+			}
+		}
+	}
+	for _, tc := range []struct{ provider, spec string }{{"direct", "openrouter:"}, {"direct", "anthropic: "}, {"copilot", " openrouter:"}} {
+		o := Overrides{tc.provider: {"claude-haiku-5.5": tc.spec}}
+		_, err := Resolve(config.ProviderType(tc.provider), &o)
+		if want := "models.yaml: " + tc.provider + `/claude-haiku-5.5: empty model after "` + strings.TrimSpace(tc.spec) + `"`; err == nil || err.Error() != want {
+			t.Errorf("%s %q: got %v, want %q", tc.provider, tc.spec, err, want)
+		}
+	}
+	// build wraps its errors the same way (Resolve validates first).
+	if _, err := build(config.ProviderCopilot, pool, map[string]string{"claude-haiku-5.5": "openrouter:"}); err == nil || err.Error() != `models.yaml: copilot/claude-haiku-5.5: empty model after "openrouter:"` {
+		t.Errorf("build: got %v", err)
+	}
 }
 
 func TestBuild_missingMappingNamesTheModels(t *testing.T) {

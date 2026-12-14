@@ -2,7 +2,9 @@ package models
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"net/url"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -51,8 +53,13 @@ func ParseFailover(data []byte) (Failover, error) {
 	if f.Failover.IsZero() || f.Failover.ShortTag() == "!!null" {
 		return nil, nil // absent, or every chain commented out
 	}
-	var m map[string][]stepEntry
-	b, _ := yaml.Marshal(&f.Failover)
+	// Pointers keep a "-" with no step after it (or a commented-out step) as
+	// nil; yaml.v3 drops such items from a []stepEntry, shifting the indexes.
+	var m map[string][]*stepEntry
+	b, err := yaml.Marshal(&f.Failover)
+	if err != nil {
+		return nil, fmt.Errorf("models.yaml: failover: %w", err)
+	}
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&m); err != nil {
@@ -62,19 +69,28 @@ func ParseFailover(data []byte) (Failover, error) {
 		return nil, fmt.Errorf("models.yaml: failover: %w", err)
 	}
 	out := Failover{}
-	for key, entries := range m {
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		entries := m[key]
 		if len(entries) == 0 || len(entries) > maxFailoverSteps {
 			return nil, fmt.Errorf("models.yaml: failover.%s: needs 1 to %d steps, got %d", key, maxFailoverSteps, len(entries))
 		}
 		steps := make([]Step, 0, len(entries))
 		for i, e := range entries {
 			where := fmt.Sprintf("failover.%s[%d]", key, i)
+			if e == nil {
+				return nil, fmt.Errorf("models.yaml: %s: empty step (~, or a \"-\" with nothing after it)", where)
+			}
 			if e.Auth != "" {
 				return nil, fmt.Errorf("models.yaml: %s: auth is not supported on failover steps (subscription tokens never serve fall-through traffic)", where)
 			}
 			p, err := checkEntry(where, passthroughEntry{Provider: e.Provider, Model: e.Model, BaseURL: e.BaseURL, KeyEnv: e.KeyEnv})
 			if err != nil {
 				return nil, err
+			}
+			// The rendered agentgateway.yaml is world-readable (0644);
+			// checkEntry has parsed base_url already.
+			if u, _ := url.Parse(p.BaseURL); u != nil && u.User != nil {
+				return nil, fmt.Errorf("models.yaml: %s: base_url must not contain credentials (put the key in the env var api_key_env names)", where)
 			}
 			s := Step{Passthrough: p}
 			if e.PromptTokens != nil {
@@ -125,12 +141,7 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 			oauthKeys[p.KeyEnv] = true
 		}
 	}
-	keys := make([]string, 0, len(f))
-	for k := range f {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(f)) {
 		tier, inPool := tiers[key]
 		p, isPass := pass[key]
 		if !inPool && !isPass {
@@ -151,6 +162,11 @@ func (r *Resolved) ApplyFailover(f Failover, ollamaURL string, discover bool) er
 				if s.BaseURL == "" {
 					return fmt.Errorf("models.yaml: failover.%s[%d]: provider ollama needs base_url", key, i)
 				}
+			}
+			// copilot-api, which serves the copilot provider, runs only under
+			// provider copilot.
+			if s.Provider == UpstreamCopilot && r.Provider != config.ProviderCopilot {
+				return fmt.Errorf("models.yaml: failover.%s[%d]: provider copilot is only available when provider is copilot", key, i)
 			}
 			// Locally the shared anthropic and openai providers read
 			// ANTHROPIC_API_KEY and OPENAI_API_KEY, which only provider direct

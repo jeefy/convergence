@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jeefy/convergence/internal/config"
 )
 
 func liveResolved(t *testing.T, discover bool) *Resolved {
@@ -79,7 +81,7 @@ pinball-gemini-4-neon: failover/pinball-gemini-4-neon/0@0 failover/pinball-gemin
 }
 
 func TestFailoverSizeGuardBranches(t *testing.T) {
-	r := &Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}, {Name: "y", Provider: UpstreamCopilot}}}
+	r := &Resolved{Provider: config.ProviderCopilot, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}, {Name: "y", Provider: UpstreamCopilot}}}
 	f := Failover{
 		"x": {
 			{Passthrough: Passthrough{Provider: UpstreamCopilot, Model: "a"}, PromptTokens: 1000},
@@ -175,7 +177,7 @@ func TestFailoverRetry(t *testing.T) {
 		t.Errorf("heavy retry = %+v\nwant attempts 3, precondition:\n%s", got, wantHeavy)
 	}
 	// A passthrough-only chain never matches auto or pinball.
-	p := &Resolved{Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}
+	p := &Resolved{Provider: config.ProviderCopilot, Passthrough: []Passthrough{{Name: "x", Provider: UpstreamCopilot}}}
 	if err := p.ApplyFailover(Failover{"x": {{Passthrough: Passthrough{Provider: UpstreamCopilot, Model: "a"}}}}, "", false); err != nil {
 		t.Fatal(err)
 	}

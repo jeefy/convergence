@@ -215,6 +215,18 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 			if (s.Provider == models.UpstreamOllama && s.BaseURL == "") || (s.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
 				return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider %s is not available on this cluster install", k, i, s.Provider)
 			}
+			// A step with neither base_url nor api_key_env uses the direct
+			// provider, whose key is the flag value: without it the step would
+			// render an empty key and fail every request. The hidden test flag
+			// --openai-base-url also passes, so the message leaves it out.
+			if opts.Provider == "direct" && s.BaseURL == "" && s.KeyEnv == "" {
+				if s.Provider == models.UpstreamAnthropic && opts.AnthropicKey == "" {
+					return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider anthropic needs api_key_env or --anthropic-key", k, i)
+				}
+				if s.Provider == models.UpstreamOpenAI && opts.OpenAIKey == "" && opts.OpenAIBaseURL == "" {
+					return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider openai needs api_key_env or --openai-key", k, i)
+				}
+			}
 		}
 	}
 	if err := res.ApplyFailover(failover, "", opts.DiscoverModels); err != nil {

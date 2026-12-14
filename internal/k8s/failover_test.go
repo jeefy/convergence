@@ -37,10 +37,36 @@ func TestClusterFailoverRules(t *testing.T) {
 	if _, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: ok}); err != nil {
 		t.Errorf("copilot step with --provider copilot and ollama step with base_url: %v", err)
 	}
-	// Keys are checked in sorted order, so the first error is stable. Map
-	// order is random, so render often enough to see a regression.
+	// Under --provider direct a step with neither base_url nor api_key_env
+	// uses the direct provider and so needs its flag key.
+	keyless := "failover:\n  claude-haiku-5.5: [{provider: anthropic, model: c}]\n  claude-sonnet-5.5: [{provider: openai, model: gpt-x}]\n"
+	keyed := "failover:\n  claude-haiku-5.5: [{provider: anthropic, model: c, api_key_env: STEP_KEY}]\n  claude-sonnet-5.5: [{provider: openai, model: gpt-x, base_url: 'http://llm-host:8081/v1'}]\n"
+	for _, tc := range []struct {
+		provider, file string
+		opts           ClusterOptions
+		want           string
+	}{
+		{"direct", keyless, ClusterOptions{OpenAIKey: "k"}, "models.yaml: failover.claude-haiku-5.5[0]: provider anthropic needs api_key_env or --anthropic-key"},
+		{"direct", keyless, ClusterOptions{AnthropicKey: "k"}, "models.yaml: failover.claude-sonnet-5.5[0]: provider openai needs api_key_env or --openai-key"},
+		{"direct", keyless, ClusterOptions{AnthropicKey: "k", OpenAIKey: "k"}, ""},
+		{"direct", keyless, ClusterOptions{AnthropicKey: "k", OpenAIBaseURL: "http://llm-host:8081/v1"}, ""},
+		{"direct", keyed, ClusterOptions{}, ""},
+		// Other providers reject keyless steps in the models package.
+		{"copilot", keyless, ClusterOptions{CopilotToken: failoverTok}, "models.yaml: failover.claude-haiku-5.5[0]: provider anthropic needs api_key_env unless provider is direct"},
+	} {
+		o := tc.opts
+		o.Namespace, o.Provider, o.ModelsFile = "n", tc.provider, modelsFile(t, tc.file)
+		_, err := RenderManifests(&o)
+		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
+			t.Errorf("%s %q with keys %q/%q/%q: err = %v, want %q", tc.provider, tc.file, tc.opts.AnthropicKey, tc.opts.OpenAIKey, tc.opts.OpenAIBaseURL, err, tc.want)
+		}
+	}
+	// Keys are checked in sorted order, so the first error is stable.
+	// ParseFailover fills its map in key order, and Go usually iterates a
+	// small map in insertion order: an unsorted loop here would report
+	// claude-sonnet-5.5 on only about 1 render in 8, so render 200 times.
 	two := modelsFile(t, "failover:\n  claude-sonnet-5.5: [{provider: ollama, model: m}]\n  claude-haiku-5.5: [{provider: ollama, model: m}]\n")
-	for range 20 {
+	for range 200 {
 		_, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "copilot", CopilotToken: failoverTok, ModelsFile: two})
 		if err == nil || !strings.Contains(err.Error(), "failover.claude-haiku-5.5[0]") {
 			t.Fatalf("err = %v, want the first key in sorted order", err)
