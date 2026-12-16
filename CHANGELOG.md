@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
 ### Changed
 
 - Copilot `finalTransformation` on `messages` (compose and Kubernetes) now preserves or defaults `copilot_cache_control: {"type": "ephemeral"}` on the leading `system`/`developer` message and demotes mid-conversation `system`/`developer` messages to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate conversation KV cache. A demoted message keeps its client breakpoint. When no message carries a client breakpoint, a continuing or agentic request (one with an `assistant` or `tool` message, or with `tools`) also gets a default breakpoint on its last message (`user`, `tool`, `system` or `developer` role with content): Copilot caches a conversation automatically only while the request carries no breakpoint, so with the leading default alone the history after the system message was not cached. Client breakpoints are passed through as sent and switch the tail default off; the leading default is skipped when the client already sends four, because Copilot keeps only the first four. Anthropic Messages and Responses requests to Copilot models are converted to chat completions first and get the same defaults. Covered by unit tests and a stub copilot-api phase in `tests/test_e2e_local.sh`.
@@ -300,7 +302,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - The gateway has no authentication of its own: any local process can use your keys via `127.0.0.1:3000`, and in Kubernetes any pod the NetworkPolicy allows can.
 - Fail-closed means a Stand-In outage rejects requests.
 
-[Unreleased]: https://github.com/jeefy/convergence/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jeefy/convergence/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/jeefy/convergence/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jeefy/convergence/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jeefy/convergence/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeefy/convergence/compare/v0.4.3...v0.5.0
