@@ -107,13 +107,21 @@ if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; t
   kubectl -n "${STUB_NS}" rollout status deployment/stub-upstream --timeout=300s
 
   # Route every tier to the (OpenAI-compatible) stub instead of real Anthropic.
+  # e2e-fo's primary is the stub's status-503 mode and its failover step an OpenRouter
+  # model on the same stub, so agentgateway reads OPENROUTER_API_KEY from the
+  # passthrough Secret and cluster install checks that Secret before applying.
   MODELS_FILE="$(mktemp)"
-  cat >"${MODELS_FILE}" <<'EOF'
+  cat >"${MODELS_FILE}" <<EOF
 direct:
   claude-haiku-5.5: "openai:stub"
   claude-sonnet-5.5: "openai:stub"
   claude-opus-5.5: "openai:stub"
+passthrough:
+  e2e-fo: {provider: ollama, model: status-503-e2e-fo, base_url: "http://stub-upstream.${STUB_NS}.svc.cluster.local:8080"}
+failover:
+  e2e-fo: [{provider: openrouter, model: anthropic/e2e-fo-step, base_url: "http://stub-upstream.${STUB_NS}.svc.cluster.local:8080/v1"}]
 EOF
+  FO_KEY="e2e-fake-openrouter-key"
 
   if ! kubectl get crd servicemonitors.monitoring.coreos.com >/dev/null 2>&1; then
     echo "==> '--service-monitor' without the ServiceMonitor CRD must fail before applying anything..."
@@ -150,6 +158,53 @@ EOF
     echo "ERROR: --discover-models refusal still applied manifests"
     exit 1
   fi
+
+  # precheck_fails <case> <want>: cluster install with the failover models file must fail
+  # with <want> in its output, before applying anything.
+  precheck_fails() {
+    trap - ERR
+    set +e
+    PC_ERR="$("$BIN" cluster install --namespace="${NAMESPACE}" --provider=direct --openai-key=mock-key --anthropic-key=mock-key \
+      --models-file="${MODELS_FILE}" --no-backup 2>&1)"
+    PC_RC=$?
+    set -e
+    trap on_err ERR
+    if [ "$PC_RC" -eq 0 ] || ! grep -qF -- "$2" <<<"$PC_ERR"; then
+      echo "ERROR: expected cluster install to fail when $1 (rc=$PC_RC): $PC_ERR"
+      exit 1
+    fi
+    if kubectl -n "${NAMESPACE}" get deployment agentgateway >/dev/null 2>&1; then
+      echo "ERROR: cluster install applied manifests although $1"
+      exit 1
+    fi
+  }
+  # the whole messages, hints included; the unit tests run the pre-check against a fake kubectl only
+  PC_MISSING="passthrough Secret ${NAMESPACE}/convergence-passthrough (--passthrough-secret) not found, but --models-file needs OPENROUTER_API_KEY from it;"
+  PC_MISSING+=" create it before installing (run kubectl create namespace ${NAMESPACE} first if the namespace is new):"
+  PC_MISSING+=" kubectl -n ${NAMESPACE} create secret generic convergence-passthrough --from-literal=OPENROUTER_API_KEY=<value>"
+  PC_LACKS="passthrough Secret ${NAMESPACE}/convergence-passthrough lacks OPENROUTER_API_KEY, which --models-file needs (an empty value counts as missing);"
+  PC_LACKS+=" set it before installing: kubectl -n ${NAMESPACE} patch secret convergence-passthrough --type merge -p '{\"stringData\":{\"OPENROUTER_API_KEY\":\"<value>\"}}'"
+  echo "==> Passthrough Secret pre-check: without the Secret, install fails before applying anything..."
+  precheck_fails "the passthrough Secret is missing" "${PC_MISSING}"
+  if kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
+    echo "ERROR: the failed pre-check created namespace ${NAMESPACE}"
+    exit 1
+  fi
+  echo "==> Passthrough Secret pre-check: a Secret without OPENROUTER_API_KEY fails the same way..."
+  kubectl create namespace "${NAMESPACE}"
+  kubectl -n "${NAMESPACE}" create secret generic convergence-passthrough --from-literal=OTHER_KEY=e2e-other-value
+  precheck_fails "the passthrough Secret lacks OPENROUTER_API_KEY" "${PC_LACKS}"
+  echo "==> Passthrough Secret pre-check: an empty OPENROUTER_API_KEY counts as missing..."
+  kubectl -n "${NAMESPACE}" patch secret convergence-passthrough --type merge -p '{"stringData":{"OPENROUTER_API_KEY":""}}'
+  # the API server keeps the key, empty, so only the pre-check's empty-value test can fail it
+  PT_DATA="$(kubectl -n "${NAMESPACE}" get secret convergence-passthrough -o jsonpath='{.data}')"
+  if ! grep -qF '"OPENROUTER_API_KEY":""' <<<"${PT_DATA}"; then
+    echo "ERROR: the patch did not store an empty OPENROUTER_API_KEY: ${PT_DATA}"
+    exit 1
+  fi
+  precheck_fails "OPENROUTER_API_KEY is empty" "${PC_LACKS}"
+  # the fix the error message prints, with the fake key
+  kubectl -n "${NAMESPACE}" patch secret convergence-passthrough --type merge -p "{\"stringData\":{\"OPENROUTER_API_KEY\":\"${FO_KEY}\"}}"
 
   echo "==> Deploying Convergence via 'convergence cluster install' (with in-cluster request-log postgres)..."
   PG_PASS="testpgpass123"
@@ -264,6 +319,34 @@ for l in sys.stdin:
     assert sum(1 for x in m if x["role"] == "system") == 1, m
 assert n >= 1, n
 '
+
+  echo "==> Failover: agentgateway reads OPENROUTER_API_KEY from the passthrough Secret..."
+  FO_ENV="$(kubectl -n "${NAMESPACE}" get deployment agentgateway -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="OPENROUTER_API_KEY")].valueFrom.secretKeyRef.name}/{.spec.template.spec.containers[0].env[?(@.name=="OPENROUTER_API_KEY")].valueFrom.secretKeyRef.key}')"
+  if [ "${FO_ENV}" != "convergence-passthrough/OPENROUTER_API_KEY" ]; then
+    echo "ERROR: agentgateway OPENROUTER_API_KEY comes from '${FO_ENV}', want convergence-passthrough/OPENROUTER_API_KEY"
+    exit 1
+  fi
+  echo "==> Failover: a primary that answers 503 falls through to the OpenRouter step..."
+  : >/tmp/fo.out # curl leaves the file as it was when it gets no response
+  CODE="$(curl -s -o /tmp/fo.out -w '%{http_code}' -m 60 -X POST http://localhost:13000/v1/chat/completions \
+    -H 'Content-Type: application/json' -d '{"model":"e2e-fo","messages":[{"role":"user","content":"hello"}]}' || true)"
+  echo "failover chat status: ${CODE}"; cat /tmp/fo.out; echo
+  [ "$CODE" = "200" ]
+  FO_ROWS="$(curl -sf "http://localhost:${STUB_PORT}/_requests")" || { echo "ERROR: cannot read the stub's request log"; exit 1; }
+  FO_KEY="${FO_KEY}" python3 -c '
+import json, os, sys
+rows = [json.loads(l) for l in sys.stdin if l.strip()]
+p = [r for r in rows if r["model"] == "status-503-e2e-fo"]
+s = [r for r in rows if r["model"] == "anthropic/e2e-fo-step"]
+assert len(p) == 1 and len(s) == 1, ("want one primary and one step request", len(p), len(s))
+assert os.environ["FO_KEY"] not in p[0]["authorization"] + p[0]["x-api-key"], "the primary got the OpenRouter key"
+assert s[0]["path"] == "/v1/chat/completions", s[0]["path"]
+assert s[0]["authorization"] == "Bearer " + os.environ["FO_KEY"], ("the step did not get the passthrough Secret key as Bearer", s[0]["authorization"])
+m = s[0]["body"]["messages"]
+t = m[0]["content"] if isinstance(m[0]["content"], str) else "".join(x.get("text", "") for x in m[0]["content"])
+assert m[0]["role"] == "system" and "E2E-CLUSTER-PROMPT-LINE" in t, m[0]
+assert sum(1 for x in m if x["role"] == "system") == 1, m
+' <<<"${FO_ROWS}"
 
   # Metrics are per replica: port-forward every pod of an app and sum the series.
   sum_metric() { # app port metric

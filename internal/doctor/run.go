@@ -14,6 +14,7 @@ func Run(ctx context.Context, e *Env, o Options) []Result {
 	rs = append(rs, CheckStandin(ctx, e))
 	rs = append(rs, CheckPinball(ctx, e)...)
 	rs = append(rs, CheckProvider(ctx, e))
+	rs = append(rs, CheckKeys(e)...)
 	rs = append(rs, CheckOllamaModels(ctx, e)...)
 	rs = append(rs, CheckFailMode(e), CheckSkills(e))
 	if o.E2E {

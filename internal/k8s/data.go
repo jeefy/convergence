@@ -13,24 +13,27 @@ import (
 // entry is one pinball model as rendered into pinball.yaml and agentgateway.
 type entry struct {
 	Name         string
-	Tier         models.Tier
 	Ref          string // agentgateway provider name serving it
 	Upstream     string
 	PromptTokens int
 	OAuth        bool // subscription token: Anthropic needs its Claude Code system block first, so no system prompt is prepended
+	Transform    models.Transform
 }
 
 type templateData struct {
 	Passthrough []entry
+	// Steps are the concrete models of the failover chains (Resolved.FailoverModels).
+	Steps []entry
 	*ClusterOptions
-	R            *models.Resolved
-	Entries      []entry
-	Fallback     string
-	UseOpenAI    bool
-	UseAnthropic bool
-	Images       templates.Images
-	Endpoints    []models.Passthrough
-	KeyEnvs      []string
+	R             *models.Resolved
+	Entries       []entry
+	Fallback      string
+	UseOpenAI     bool
+	UseAnthropic  bool
+	UseOpenRouter bool
+	Images        templates.Images
+	Endpoints     []models.Passthrough
+	KeyEnvs       []string
 	// StandinPatterns is the patterns file indented for a ConfigMap block scalar ("" = unset).
 	StandinPatterns string
 	// tmpl is the parsed manifests template; ConfigSum renders its blocks.
@@ -71,22 +74,19 @@ func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {
 		Fallback:       res.Fallback,
 		UseOpenAI:      res.UsesFamily(models.UpstreamOpenAI),
 		UseAnthropic:   res.UsesFamily(models.UpstreamAnthropic),
+		UseOpenRouter:  res.UsesFamily(models.UpstreamOpenRouter),
 		Images:         imgs,
 		Endpoints:      res.Endpoints(),
 		KeyEnvs:        res.KeyEnvs(),
 	}
 	for _, m := range res.Models {
-		ref := "copilot-completions"
-		switch m.UpstreamProvider {
-		case models.UpstreamOpenAI:
-			ref = "openai-direct"
-		case models.UpstreamAnthropic:
-			ref = "anthropic-direct"
-		}
-		d.Entries = append(d.Entries, entry{Name: m.PinballName, Tier: m.Tier, Ref: ref, Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens})
+		d.Entries = append(d.Entries, entry{Name: m.PinballName, Ref: refFor(m.UpstreamProvider), Upstream: m.UpstreamModel, PromptTokens: m.PromptTokens, Transform: res.ModelTransform(m)})
 	}
 	for _, p := range res.Passthrough {
-		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth})
+		d.Passthrough = append(d.Passthrough, entry{Name: p.Name, Ref: p.Ref(refFor(p.Provider)), Upstream: p.Model, OAuth: p.Auth == models.AuthOAuth, Transform: res.PassthroughTransform(p)})
+	}
+	for _, s := range res.FailoverModels() {
+		d.Steps = append(d.Steps, entry{Name: s.Name, Ref: s.Ref(refFor(s.Provider)), Upstream: s.Model, Transform: s.Transform})
 	}
 	return d
 }
@@ -97,6 +97,8 @@ func refFor(family string) string {
 		return "openai-direct"
 	case models.UpstreamAnthropic:
 		return "anthropic-direct"
+	case models.UpstreamOpenRouter:
+		return "openrouter-direct"
 	}
 	return "copilot-completions"
 }

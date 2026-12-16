@@ -55,6 +55,18 @@ func PrintAssessment(w io.Writer, a *Assessment, coachAdvice string) error {
 		for _, t := range tiers {
 			fmt.Fprintf(&b, "  %-10s $%.4f\n", t+":", c.CostByTier[t])
 		}
+		if len(c.CostByProvider) > 0 {
+			b.WriteString("  By provider:\n")
+			providers := make([]string, 0, len(c.CostByProvider))
+			for p := range c.CostByProvider {
+				providers = append(providers, p)
+			}
+			sort.Strings(providers)
+			// M in "N of M rows priced" is a.Providers[p]: all of p's rows, priced or not, under the same label.
+			for _, p := range providers {
+				fmt.Fprintf(&b, "    %-12s $%.4f (%d of %d rows priced)\n", p+":", c.CostByProvider[p], c.PricedRowsByProvider[p], a.Providers[p])
+			}
+		}
 		fmt.Fprintf(&b, "  Same tokens on %s/%s: $%.4f, savings: $%.4f\n", c.ReferenceProvider, c.ReferenceModel, c.ReferenceCost, c.Savings)
 		if c.SubscriptionRows > 0 {
 			fmt.Fprintf(&b, "  Subscription passthrough rows: %d (no per-token price, not in the total", c.SubscriptionRows)

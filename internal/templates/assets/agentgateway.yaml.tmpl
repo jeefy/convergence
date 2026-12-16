@@ -85,6 +85,16 @@ llm:
   policies:
     timeout:
       responseIdleTimeout: 120s
+{{- with .Models.FailoverRetry }}
+    # failover: chains in models.yaml. Retry is global, so the precondition
+    # limits it to requests routed to a chain. A retry picks a chain member
+    # again, and the failed one is evicted by then.
+    retry:
+      attempts: {{ .Attempts }}
+      backoff: {{ .Backoff }}
+      codes: [{{ .Codes }}]
+      precondition: '{{ .Precondition }}'
+{{- end }}
     transformations:
 {{- with .Models.OAuthBetaCEL }}
       request:
@@ -152,6 +162,12 @@ llm:
       params:
         apiKey: "$ANTHROPIC_API_KEY"
 {{- end }}
+{{- if .Models.UsesFamily "openrouter" }}
+    - name: openrouter-direct
+      provider: openrouter
+      params:
+        apiKey: "$OPENROUTER_API_KEY"
+{{- end }}
 
 {{- if .Models.Images }}
     # Image models: agentgateway's native Copilot provider exchanges GH_COPILOT_TOKEN itself.
@@ -161,7 +177,15 @@ llm:
 
 {{- range .Models.Endpoints }}
     - name: {{ .Endpoint }}
+{{- if .Completions }}
+      provider:
+        custom:
+          providerOverride: {{ .Provider }}
+          formats:
+            - {type: completions{{ with .CompletionsPath }}, path: {{ . }}{{ end }}}
+{{- else }}
       provider: {{ if eq .Provider "openai" }}openAI{{ else }}{{ .Provider }}{{ end }}
+{{- end }}
 {{- if or .BaseURL (and .KeyEnv (ne .Auth "oauth")) }}
       params:
 {{- if .BaseURL }}
@@ -184,6 +208,8 @@ llm:
 
   # Generated from internal/models (override: ~/.convergence/models.yaml).
   virtualModels:
+{{- /* The retry precondition from models.(*Resolved).FailoverRetry mirrors this
+     auto routing (Pinball's pick, then the fallback): change them together. */}}
     - name: auto
       routing: &pinball_routing
         conditional:
@@ -212,6 +238,32 @@ llm:
         conditional:
           targets:
             - {model: pinball-{{ .Models.TierModel "heavy" }}}
+{{- with .Models.FailoverVirtualModels }}
+    # failover: a chained model's name routes to failover groups over internal
+    # failover/<name>/<n> models (n = 0 is the primary), behind a size guard
+    # when a step sets prompt_tokens.
+{{- range . }}
+    - name: {{ .Name }}
+      routing:
+{{- if .Conditional }}
+        conditional:
+          targets:
+{{- range .Conditional }}
+{{- if .When }}
+            - {when: '{{ .When }}', model: {{ .Model }}}
+{{- else }}
+            - {model: {{ .Model }}}
+{{- end }}
+{{- end }}
+{{- else }}
+        failover:
+          targets:
+{{- range .Failover }}
+            - {model: {{ .Model }}, priority: {{ .Priority }}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 
 {{- define "effortKey" }}
         reasoning_effort: 'extauthz.reasoning_effort'
@@ -220,24 +272,50 @@ llm:
       finalTransformation:
         reasoning_effort: 'extauthz.reasoning_effort'
 {{- end }}
-{{- define "lightClampOpenAI" }}
+{{- define "clampEffort" }}
         reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'
-        max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
-        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampOpenAINorm" }}
+{{- define "clampEffortNorm" }}
         reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
+{{- end }}
+{{- define "clampCompletionTokens" }}
         max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+{{- end }}
+{{- define "clampMaxTokens" }}
         max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampAnthropic" }}
+{{- define "clampThinking" }}
         thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'
-        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
+{{- define "lightClampOpenAI" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampOpenAINorm" }}{{ template "clampEffortNorm" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampAnthropic" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- /* OpenRouter takes the client's own format: clamp both Messages and chat completions keys. */}}
+{{- define "lightClampOpenRouter" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ end }}
+{{- /* cacheDefault: OpenRouter automatic caching for Messages and chat completions bodies, only when the request has no breakpoint anywhere. Bodies without messages, such as Responses, keep what the client sent. */}}
+{{- define "cacheDefault" }}
+        cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
 {{- end }}
 {{- define "copilotSystem" }}
       finalTransformation:
         messages: |-
           llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
+{{- end }}
+{{- /* transforms renders a models.Transform: the family's own transforms,
+     then the light-tier clamp and Pinball's normalized reasoning effort. */}}
+{{- define "transforms" }}
+{{- if eq .Family "copilot" }}{{ template "copilotSystem" }}{{ if .Light }}{{ if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if .Norm }}{{ template "effortKey" }}{{ end }}
+{{- else if eq .Family "openrouter" }}{{ if or .Light .CacheDefault }}
+      finalTransformation:{{ if .Light }}{{ template "lightClampOpenRouter" }}{{ end }}{{ if .CacheDefault }}{{ template "cacheDefault" }}{{ end }}{{ end }}
+{{- else if .Light }}
+      finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
+{{- else if .Norm }}{{ template "effortOnly" }}{{ end }}
+{{- end }}
+{{- /* failoverHealth: every model in a failover chain is evicted on a failure. */}}
+{{- define "failoverHealth" }}
+      health:
+        unhealthyExpression: '{{ .FailoverUnhealthyCEL }}'
+        eviction: {duration: {{ .FailoverEviction }}}
 {{- end }}
 
   # system_prompt in config.yaml: a CEL request transformation on the served
@@ -259,14 +337,13 @@ llm:
   # short utility calls do not burn reasoning tokens.
   models:
 {{- range .Models.Models }}
-{{- $ref := providerRef .UpstreamProvider }}
-{{- $light := eq (printf "%s" .Tier) "light" }}
-    - name: pinball-{{ .PinballName }}
+{{- $public := print "pinball-" .PinballName }}
+    - name: {{ $.Models.ModelName $public }}
       visibility: internal
-      provider: {reference: {{ $ref }}}
+      provider: {reference: {{ providerRef .UpstreamProvider }}}
       params: {model: {{ .UpstreamModel }}}
-{{- if eq $ref "copilot-completions" }}{{ template "copilotSystem" }}{{ if $light }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $light }}
-      finalTransformation:{{ if eq $ref "anthropic-direct" }}{{ template "lightClampAnthropic" }}{{ if $.Models.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.Models.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
+{{- template "transforms" ($.Models.ModelTransform .) }}
+{{- if $.Models.Chained $public }}{{ template "failoverHealth" $.Models }}{{ end }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}
@@ -291,15 +368,29 @@ llm:
       provider: {reference: copilot-native}
 {{- end }}
 {{- range .Models.Passthrough }}
-    - name: {{ .Name }}
+    - name: {{ $.Models.ModelName .Name }}
+{{- if $.Models.Chained .Name }}
+      visibility: internal
+{{- end }}
       provider: {reference: {{ if .Endpoint }}{{ .Endpoint }}{{ else }}{{ providerRef .Provider }}{{ end }}}
       params: {model: {{ .Model }}}
-{{- if and (not .Endpoint) (eq (providerRef .Provider) "copilot-completions") }}{{ template "copilotSystem" }}{{ end }}
+{{- template "transforms" ($.Models.PassthroughTransform .) }}
+{{- if $.Models.Chained .Name }}{{ template "failoverHealth" $.Models }}{{ end }}
 {{- /* oauth: Anthropic needs its Claude Code system block first, so no system prompt is prepended */}}
 {{- if ne .Auth "oauth" }}
 {{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
 {{ . }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- range .Models.FailoverModels }}
+    - name: {{ .Name }}
+      visibility: internal
+      provider: {reference: {{ if .Endpoint }}{{ .Endpoint }}{{ else }}{{ providerRef .Provider }}{{ end }}}
+      params: {model: {{ .Model }}}
+{{- template "transforms" .Transform }}{{ template "failoverHealth" $.Models }}
+{{- with $.Config.SystemPrompt.YAMLTransformation 6 }}
+{{ . }}
 {{- end }}
 {{- end }}
 {{- if .Config.DiscoverModels }}

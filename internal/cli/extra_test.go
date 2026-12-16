@@ -139,6 +139,56 @@ func TestCluster_installCopilotNeedsToken(t *testing.T) {
 	}
 }
 
+func TestCluster_installChecksPassthroughSecret(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "k.log")
+	// Fake kubectl: no Secret and no ServiceMonitor CRD exist; every other call
+	// succeeds, so the pre-install backup would find a request-log StatefulSet.
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$*\" in\n" +
+		"  *\"get secret\"*) echo 'Error from server (NotFound): secrets \"x\" not found' >&2; exit 1 ;;\n" +
+		"  *\"get crd\"*) echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io \"x\" not found' >&2; exit 1 ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	testhome.New(t)
+	mf := filepath.Join(t.TempDir(), "models.yaml")
+	pt := "passthrough:\n  unit-pt: {provider: openai, model: gpt-unit, base_url: \"https://example.invalid/v1\", api_key_env: UNIT_PT_KEY}\n"
+	if err := os.WriteFile(mf, []byte(pt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resetFlags(rootCmd)
+	err := runCLI(t, "cluster", "install", "--provider", "direct", "--openai-key", "sk-test", "--models-file", mf,
+		"--namespace", "unit-ns", "--passthrough-secret", "unit-secret")
+	if err == nil || !strings.Contains(err.Error(), "unit-ns/unit-secret (--passthrough-secret) not found") ||
+		!strings.Contains(err.Error(), "--from-literal=UNIT_PT_KEY=<value>") {
+		t.Fatalf("want the passthrough Secret pre-check to fail, got %v", err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It fails before the pre-install backup looks for the StatefulSet, and
+	// before anything is applied.
+	if strings.Contains(string(b), "statefulset") || strings.Contains(string(b), "apply -f -") {
+		t.Fatalf("the pre-check must run before the backup and the apply:\n%s", b)
+	}
+
+	// The ServiceMonitor CRD check runs first.
+	resetFlags(rootCmd)
+	err = runCLI(t, "cluster", "install", "--provider", "direct", "--openai-key", "sk-test", "--models-file", mf, "--no-backup", "--service-monitor")
+	if err == nil || !strings.Contains(err.Error(), "--service-monitor needs the prometheus-operator CRD") || strings.Contains(err.Error(), "passthrough Secret") {
+		t.Fatalf("want the CRD check to fail before the Secret pre-check, got %v", err)
+	}
+
+	// --dry-run prints the manifests without the pre-check.
+	resetFlags(rootCmd)
+	if err := runCLI(t, "cluster", "install", "--provider", "direct", "--openai-key", "sk-test", "--models-file", mf, "--dry-run"); err != nil {
+		t.Fatalf("--dry-run must not run the Secret pre-check: %v", err)
+	}
+}
+
 func TestCluster_kubectlFailures(t *testing.T) {
 	writeFakeKubectl(t, "1")
 	for _, args := range [][]string{

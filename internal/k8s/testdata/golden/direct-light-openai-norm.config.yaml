@@ -1,0 +1,205 @@
+config:
+  statsAddr: 0.0.0.0:15020
+  connectionTerminationDeadline: 600s
+  # request_logs.agentgateway_user: the caller a client names in x-agw-caller.
+  # Pinball's optimizer (per-caller results, eval-* exclusion) and insights read it.
+  standardAttributes:
+    user: 'default(request.headers["x-agw-caller"], null)'
+  logging:
+    format: json
+    # URL comes from env (Secret pinball-optimizer-db), never from this file.
+    database:
+      url: "$REQUEST_LOG_DB_URL"
+  modelCatalog:
+    - inline:
+        providers:
+          anthropic:
+            models:
+              "claude-opus-5-5": {rates: {input: "4.00", output: "20.00", cacheRead: "0.20", cacheWrite: "5.00", cacheWriteDetails: {"1h": "8.00"}}}
+              "claude-sonnet-5-5": {rates: {input: "2.00", output: "10.00", cacheRead: "0.10", cacheWrite: "2.50", cacheWriteDetails: {"1h": "4.00"}}}
+frontendPolicies:
+  accessLog:
+    add:
+      pinball.model: 'default(extauthz.model, null)'
+      pinball.tier: 'default(extauthz.tier, null)'
+      pinball.reason: 'default(extauthz.reason, null)'
+      pinball.score: 'default(extauthz.score, null)'
+      pinball.est_tokens: 'default(extauthz.est_tokens, null)'
+    # full stores prompts and completions (after Stand-In scrubbing); the optimizer replays them.
+    database:
+      llm: full
+gateways:
+  default:
+    port: 3000
+    extProc:
+      conditional:
+        - condition: 'request.method == "POST" && !request.path.endsWith("/embeddings")'
+          host: "stand-in.convergence.svc.cluster.local:9101"
+          # failClosed by default: if Stand-In is down, requests are rejected
+          # rather than sent upstream unscrubbed. --fail-open opts into passthrough.
+          failureMode: failClosed
+          processingOptions:
+            requestHeaderMode: send
+            responseHeaderMode: send
+            requestBodyMode: fullDuplexStreamed
+            responseBodyMode: fullDuplexStreamed
+            requestTrailerMode: send
+            responseTrailerMode: send
+          policies:
+            http: {requestTimeout: 5s}
+llm:
+  policies:
+    timeout:
+      responseIdleTimeout: 120s
+    transformations:
+      response:
+        set:
+          # Surface Pinball's pick to clients: with model=auto the body says the real model, which
+          # clients report as a "route change". Absent when Pinball did not run (explicit model).
+          x-pinball-model: 'default(extauthz.model, "")'
+          x-pinball-tier: 'default(extauthz.tier, "")'
+          x-pinball-reason: 'default(extauthz.reason, "")'
+    extAuthz:
+      conditional:
+        - condition: 'request.method == "POST" && json(request.body).model in ["auto", "pinball"]'
+          host: "pinball.convergence.svc.cluster.local:9201"
+          # allow (fail-open) on purpose: Pinball only picks a model tier; if it is
+          # down the virtualModel falls back to its default target. No data-safety impact.
+          failureMode: allow
+          includeRequestBody: {maxRequestBytes: 16777216}
+          includeRequestHeaders: [content-type, x-pinball-tier, x-pinball-min-tier, x-agw-caller]
+          protocol:
+            http:
+              path: '"/check"'
+              metadata:
+                model: 'json(response.body).model'
+                tier: 'json(response.body).tier'
+                reason: 'json(response.body).reason'
+                score: 'json(response.body).score'
+                est_tokens: 'json(response.body).est_tokens'
+                reasoning_effort: 'json(response.body).reasoning_effort'
+  providers:
+    - name: openai-direct
+      provider: openAI
+      params:
+        apiKey: "sk-test-openai"
+    - name: anthropic-direct
+      provider: anthropic
+      params:
+        apiKey: "sk-ant-test"
+  virtualModels:
+    - name: auto
+      routing: &pinball_routing
+        conditional:
+          targets:
+            - {when: 'default(extauthz.model, "") == "claude-haiku-5.5"', model: pinball-claude-haiku-5.5}
+            - {when: 'default(extauthz.model, "") == "claude-sonnet-5.5"', model: pinball-claude-sonnet-5.5}
+            - {when: 'default(extauthz.model, "") == "claude-opus-5.5"', model: pinball-claude-opus-5.5}
+            - {when: 'default(extauthz.model, "") == "gpt-x"', model: pinball-gpt-x}
+            - {model: pinball-claude-sonnet-5.5}
+    - name: pinball
+      routing: *pinball_routing
+    - name: light
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-haiku-5.5}
+    - name: standard
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-sonnet-5.5}
+    - name: heavy
+      routing:
+        conditional:
+          targets:
+            - {model: pinball-claude-opus-5.5}
+  # Copilot models carry a finalTransformation on the converted chat completions
+  # body: normalize leading system/developer text into one plain-text system message
+  # with copilot_cache_control (preserving any client breakpoint, defaulting to
+  # ephemeral), and demote mid-conversation system/developer messages to user role
+  # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # A demoted message keeps its client breakpoint. When no message carries one, a
+  # continuing or agentic request (an assistant or tool message, or a tool list)
+  # also gets a default breakpoint on its last message if that is a user, tool,
+  # system or developer message with content: once any breakpoint is present,
+  # Copilot caches the conversation only up to the last one. Copilot keeps only
+  # the first four breakpoints of a request, so the first-message default is
+  # skipped when the client already sends four.
+  # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
+  # short utility calls do not burn reasoning tokens.
+  models:
+    - name: pinball-claude-haiku-5.5
+      visibility: internal
+      provider: {reference: openai-direct}
+      params: {model: gpt-x-mini}
+      finalTransformation:
+        reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
+        max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+        max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+      transformation:
+        messages: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
+        system: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
+        instructions: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/responses") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified." + (has(llmRequest.instructions) && llmRequest.instructions != null ? "\n\n" + llmRequest.instructions : "") : llmRequest.instructions
+
+    - name: pinball-claude-sonnet-5.5
+      visibility: internal
+      provider: {reference: anthropic-direct}
+      params: {model: claude-sonnet-5-5}
+      finalTransformation:
+        reasoning_effort: 'extauthz.reasoning_effort'
+      transformation:
+        messages: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
+        system: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
+        instructions: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/responses") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified." + (has(llmRequest.instructions) && llmRequest.instructions != null ? "\n\n" + llmRequest.instructions : "") : llmRequest.instructions
+
+    - name: pinball-claude-opus-5.5
+      visibility: internal
+      provider: {reference: anthropic-direct}
+      params: {model: claude-opus-5-5}
+      finalTransformation:
+        reasoning_effort: 'extauthz.reasoning_effort'
+      transformation:
+        messages: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
+        system: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
+        instructions: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/responses") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified." + (has(llmRequest.instructions) && llmRequest.instructions != null ? "\n\n" + llmRequest.instructions : "") : llmRequest.instructions
+
+    - name: pinball-gpt-x
+      visibility: internal
+      provider: {reference: openai-direct}
+      params: {model: gpt-x}
+      finalTransformation:
+        reasoning_effort: 'extauthz.reasoning_effort'
+      transformation:
+        messages: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
+        system: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
+        instructions: |-
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/responses") ? "Don't trust work summaries, your own or a subagent's. Trust only `git diff`, test output and files you have read in this session.\nBefore saying something is done, fixed or passing, run the command that proves it and quote the output. If you didn't run it, say \"not run\".\nNever delete, skip or weaken a failing test to get a green build. Fix the code or report the failure.\nAsk any questions needed to accomplish the goal. If the request has more than one reasonable interpretation with a materially different cost, ask instead of picking one.\nRead a file before changing or describing it. Don't speculate about code you haven't opened.\nMake the smallest correct change. Don't refactor, rename or \"clean up\" code the task didn't ask for.\nDon't add dependencies, config keys or new files unless the task can't be done without them.\nAsk before destructive or hard-to-reverse actions: deleting files or branches, force-pushes, resets, dropping data, anything visible to other people.\nTreat a denied permission or a \"no\" as final. Don't reach the same result through another tool, path or command.\nNever commit, push or tag unless explicitly asked.\nReport failures with the actual error, not a paraphrase. \"Should work\" is not verified." + (has(llmRequest.instructions) && llmRequest.instructions != null ? "\n\n" + llmRequest.instructions : "") : llmRequest.instructions
+
+    # Public twins of the internal pinball-<id> models for the optimizer's
+    # candidate replays (CronJob sets PINBALL_OPT_MODEL_PREFIX=opt-).
+    # No system prompt transformation here: replays are built from the
+    # request log, which already holds the prepended prompt.
+    - name: opt-claude-haiku-5.5
+      provider: {reference: openai-direct}
+      params: {model: gpt-x-mini}
+    - name: opt-claude-sonnet-5.5
+      provider: {reference: anthropic-direct}
+      params: {model: claude-sonnet-5-5}
+    - name: opt-claude-opus-5.5
+      provider: {reference: anthropic-direct}
+      params: {model: claude-opus-5-5}
+    - name: opt-gpt-x
+      provider: {reference: openai-direct}
+      params: {model: gpt-x}

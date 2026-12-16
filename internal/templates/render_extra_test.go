@@ -39,6 +39,7 @@ func TestProviderRef_mapsFamiliesAndRejectsUnknown(t *testing.T) {
 	for fam, want := range map[string]string{
 		"copilot": "copilot-completions", "ollama": "ollama-local",
 		"openai": "openai-direct", "anthropic": "anthropic-direct",
+		"openrouter": "openrouter-direct",
 	} {
 		got, err := providerRef(fam)
 		if err != nil || got != want {

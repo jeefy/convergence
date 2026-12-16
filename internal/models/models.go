@@ -8,6 +8,7 @@ package models
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,13 +31,18 @@ const (
 	UpstreamOpenAI    = "openai"
 	UpstreamAnthropic = "anthropic"
 	UpstreamOllama    = "ollama"
+	// UpstreamOpenRouter is OpenRouter's API (agentgateway's openrouter preset).
+	UpstreamOpenRouter = "openrouter"
 )
+
+// OpenRouterKeyEnv is the env var the shared OpenRouter provider reads its key from.
+const OpenRouterKeyEnv = "OPENROUTER_API_KEY"
 
 // Model is one routable pinball model.
 type Model struct {
 	PinballName      string // key in pinball.yaml `models:` and tiers
 	Tier             Tier
-	UpstreamProvider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama
+	UpstreamProvider string // UpstreamCopilot | UpstreamOpenAI | UpstreamAnthropic | UpstreamOllama | UpstreamOpenRouter
 	UpstreamModel    string // model id sent upstream
 	PromptTokens     int    // pinball cost cap for this model
 }
@@ -66,6 +72,12 @@ type Resolved struct {
 	// Images are image generation models served by agentgateway's native Copilot provider
 	// (models.yaml `images:`); needs provider copilot. Empty renders nothing.
 	Images []string
+	// Failover are the chains of models.yaml `failover:` (ApplyFailover), in key
+	// order, the Pinball route before the passthrough route of the same key.
+	Failover []Chain
+	// discover is config discover_models: a Pinball pick outside the pool goes
+	// to pinball-live instead of the fallback (see FailoverRetry).
+	discover bool
 }
 
 // Thresholds are pinball's score cutoffs (pinball 0.10.0 schema).
@@ -196,7 +208,7 @@ func build(provider config.ProviderType, slots []slot, mapping map[string]string
 		}
 		family, model, err := splitSpec(provider, spec)
 		if err != nil {
-			return nil, fmt.Errorf("models.yaml %s/%s: %w", provider, s.name, err)
+			return nil, fmt.Errorf("models.yaml: %s/%s: %w", provider, s.name, err)
 		}
 		tokens := s.tokens
 		if provider == config.ProviderOllama {
@@ -218,14 +230,11 @@ func splitSpec(provider config.ProviderType, spec string) (family, model string,
 	fam, m, found := strings.Cut(spec, ":")
 	if found {
 		switch fam {
-		case "anthropic":
-			return UpstreamAnthropic, m, nil
-		case "openai":
-			return UpstreamOpenAI, m, nil
-		case "ollama":
-			return UpstreamOllama, m, nil
-		case "copilot":
-			return UpstreamCopilot, m, nil
+		case UpstreamAnthropic, UpstreamOpenAI, UpstreamOllama, UpstreamCopilot, UpstreamOpenRouter:
+			if m = strings.TrimSpace(m); m == "" {
+				return "", "", fmt.Errorf("empty model after %q", fam+":")
+			}
+			return fam, m, nil
 		}
 	}
 
@@ -236,7 +245,7 @@ func splitSpec(provider config.ProviderType, spec string) (family, model string,
 		return UpstreamOllama, spec, nil
 	case config.ProviderDirect:
 		if found {
-			return "", "", fmt.Errorf("unsupported upstream family %q (supports anthropic:, openai:, ollama:, copilot:)", fam)
+			return "", "", fmt.Errorf("unsupported upstream family %q (supports anthropic:, openai:, ollama:, copilot:, openrouter:)", fam)
 		}
 		return UpstreamAnthropic, spec, nil
 	}
@@ -259,7 +268,7 @@ func validateOverrides(o Overrides) error {
 	sort.Strings(provs)
 	for _, p := range provs {
 		if _, err := config.ParseProvider(p); err != nil {
-			return fmt.Errorf("models.yaml: %w (Gemini and other providers are not supported in v0.1)", err)
+			return fmt.Errorf("models.yaml: %w; set OpenRouter and other upstreams per model, for example openrouter:<vendor>/<model>", err)
 		}
 		for name, v := range o[p] {
 			if !known[name] {
@@ -272,7 +281,7 @@ func validateOverrides(o Overrides) error {
 			if err != nil {
 				return fmt.Errorf("models.yaml: %w", err)
 			}
-			if _, _, err := splitSpec(provType, v); err != nil {
+			if _, _, err := splitSpec(provType, strings.TrimSpace(v)); err != nil {
 				return fmt.Errorf("models.yaml: %s/%s: %w", p, name, err)
 			}
 		}
@@ -280,8 +289,9 @@ func validateOverrides(o Overrides) error {
 	return nil
 }
 
-// Endpoints lists the custom passthrough endpoints (one provider block each).
-func (r *Resolved) Endpoints() []Passthrough { return Endpoints(r.Passthrough) }
+// Endpoints lists the custom endpoints of passthrough entries and failover
+// steps (one provider block each).
+func (r *Resolved) Endpoints() []Passthrough { return Endpoints(r.allEntries()) }
 
 // OAuthBeta is the anthropic-beta flag a Claude subscription token needs.
 const OAuthBeta = "oauth-2025-04-20"
@@ -308,17 +318,27 @@ func (r *Resolved) OAuthBetaCEL() string {
 		strings.Join(names, ", "), h, b, h, b, h, h, OAuthBeta, h)
 }
 
-// KeyEnvs lists the env var names passthrough endpoints read their API keys from.
-func (r *Resolved) KeyEnvs() []string { return KeyEnvs(r.Passthrough) }
+// KeyEnvs lists the env var names the gateway reads API keys from: passthrough
+// and failover step endpoints, plus OpenRouterKeyEnv when the shared OpenRouter
+// provider is used.
+func (r *Resolved) KeyEnvs() []string {
+	envs := KeyEnvs(r.allEntries())
+	if r.UsesFamily(UpstreamOpenRouter) && !slices.Contains(envs, OpenRouterKeyEnv) {
+		envs = append(envs, OpenRouterKeyEnv)
+		sort.Strings(envs)
+	}
+	return envs
+}
 
-// UsesFamily reports whether any model is served by the given upstream family.
+// UsesFamily reports whether any model or failover step is served by the
+// shared provider of the given upstream family.
 func (r *Resolved) UsesFamily(family string) bool {
 	for _, m := range r.Models {
 		if m.UpstreamProvider == family {
 			return true
 		}
 	}
-	for _, p := range r.Passthrough {
+	for _, p := range r.allEntries() {
 		if p.Provider == family && p.Endpoint == "" {
 			return true
 		}

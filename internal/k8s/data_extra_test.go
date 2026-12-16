@@ -13,7 +13,8 @@ import (
 func TestRefFor_mapsFamilies(t *testing.T) {
 	for fam, want := range map[string]string{
 		models.UpstreamOpenAI: "openai-direct", models.UpstreamAnthropic: "anthropic-direct",
-		models.UpstreamCopilot: "copilot-completions", "other": "copilot-completions",
+		models.UpstreamCopilot: "copilot-completions", models.UpstreamOpenRouter: "openrouter-direct",
+		"other": "copilot-completions",
 	} {
 		if got := refFor(fam); got != want {
 			t.Errorf("refFor(%q) = %q, want %q", fam, got, want)
@@ -132,5 +133,19 @@ func TestRenderManifests_standinCPUAndScoreLog(t *testing.T) {
 		if _, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "direct", StandinCPULimit: bad}); err == nil {
 			t.Errorf("%q must be rejected", bad)
 		}
+	}
+}
+
+func TestOpenRouterKeyFromPassthroughSecret(t *testing.T) {
+	f := modelsFile(t, "passthrough:\n  or-neon: {provider: openrouter, model: google/gemini-4-neon}\n")
+	out, err := RenderManifests(&ClusterOptions{Namespace: "n", Provider: "direct", OpenAIKey: "k", AnthropicKey: "k", ModelsFile: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "- name: OPENROUTER_API_KEY\n              valueFrom:\n                secretKeyRef:\n                  name: convergence-passthrough\n                  key: OPENROUTER_API_KEY") {
+		t.Error("OPENROUTER_API_KEY must come from the passthrough Secret")
+	}
+	if !strings.Contains(out, "- name: openrouter-direct\n          provider: openrouter\n          params:\n            apiKey: \"$OPENROUTER_API_KEY\"") {
+		t.Error("openrouter-direct must read the key from env")
 	}
 }

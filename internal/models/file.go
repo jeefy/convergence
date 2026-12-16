@@ -25,6 +25,7 @@ func ParseOverrides(data []byte) (Overrides, error) {
 	delete(raw, "pinball")     // handled by ParsePinball
 	delete(raw, "passthrough") // handled by ParsePassthrough
 	delete(raw, "images")      // handled by ParseImages
+	delete(raw, "failover")    // handled by ParseFailover
 	o := Overrides{}
 	for k, n := range raw {
 		var m map[string]string
@@ -90,7 +91,14 @@ func ForConfig(cfg *config.Config, dir string) (*Resolved, error) {
 	if len(res.Images) > 0 && cfg.Provider != config.ProviderCopilot {
 		return nil, fmt.Errorf("models.yaml: images needs provider copilot")
 	}
-	return res, res.ApplyPinball(pb)
+	if err := res.ApplyPinball(pb); err != nil {
+		return nil, err
+	}
+	fo, err := ParseFailover(data)
+	if err != nil {
+		return nil, err
+	}
+	return res, res.ApplyFailover(fo, cfg.OllamaURL, cfg.DiscoverModels)
 }
 
 // StarterFile returns a commented models.yaml showing every default.
@@ -98,7 +106,7 @@ func StarterFile() string {
 	var b strings.Builder
 	b.WriteString("# convergence model overrides: provider -> pinball model -> upstream model.\n")
 	b.WriteString("# Uncomment and edit only what you want to change; everything else uses the defaults.\n")
-	b.WriteString("# direct: prefix with anthropic: (default) or openai:. Gemini is not supported in v0.1.\n")
+	b.WriteString("# direct: prefix with anthropic: (default) or openai:. Any provider: openrouter:<vendor>/<model>.\n")
 	b.WriteString("# Check the result with: convergence models\n")
 	provs := []config.ProviderType{config.ProviderCopilot, config.ProviderDirect, config.ProviderOllama}
 	for _, p := range provs {

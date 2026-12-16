@@ -138,7 +138,7 @@ func CheckOllamaModels(ctx context.Context, e *Env) []Result {
 	const name = "ollama models"
 	res, err := models.ForConfig(e.Cfg, e.Dir)
 	if err != nil {
-		return nil // config/models.yaml errors are reported elsewhere
+		return nil // CheckKeys reports a mapping that does not load
 	}
 	var want []string
 	for _, m := range res.Models {

@@ -5,24 +5,50 @@
           finalTransformation:
             reasoning_effort: 'extauthz.reasoning_effort'
 {{- end }}
-{{- define "lightClampOpenAI" }}
+{{- define "clampEffort" }}
             reasoning_effort: 'has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort'
-            max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
-            max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampOpenAINorm" }}
+{{- define "clampEffortNorm" }}
             reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
+{{- end }}
+{{- define "clampCompletionTokens" }}
             max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
+{{- end }}
+{{- define "clampMaxTokens" }}
             max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
 {{- end }}
-{{- define "lightClampAnthropic" }}
+{{- define "clampThinking" }}
             thinking: 'has(llmRequest.thinking) && has(llmRequest.thinking.budget_tokens) && llmRequest.thinking.budget_tokens > 1024 ? {"type": llmRequest.thinking.type, "budget_tokens": 1024} : llmRequest.thinking'
-            max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
+{{- end }}
+{{- define "lightClampOpenAI" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampOpenAINorm" }}{{ template "clampEffortNorm" }}{{ template "clampCompletionTokens" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- define "lightClampAnthropic" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ end }}
+{{- /* OpenRouter takes the client's own format: clamp both Messages and chat completions keys. */}}
+{{- define "lightClampOpenRouter" }}{{ template "clampThinking" }}{{ template "clampMaxTokens" }}{{ template "clampEffort" }}{{ template "clampCompletionTokens" }}{{ end }}
+{{- /* cacheDefault: OpenRouter automatic caching for Messages and chat completions bodies, only when the request has no breakpoint anywhere. Bodies without messages, such as Responses, keep what the client sent. */}}
+{{- define "cacheDefault" }}
+            cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
 {{- end }}
 {{- define "copilotSystem" }}
           finalTransformation:
             messages: |-
               llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
+{{- end }}
+{{- /* transforms renders a models.Transform: the family's own transforms,
+     then the light-tier clamp and Pinball's normalized reasoning effort. */}}
+{{- define "transforms" }}
+{{- if eq .Family "copilot" }}{{ template "copilotSystem" }}{{ if .Light }}{{ if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if .Norm }}{{ template "effortKey" }}{{ end }}
+{{- else if eq .Family "openrouter" }}{{ if or .Light .CacheDefault }}
+          finalTransformation:{{ if .Light }}{{ template "lightClampOpenRouter" }}{{ end }}{{ if .CacheDefault }}{{ template "cacheDefault" }}{{ end }}{{ end }}
+{{- else if .Light }}
+          finalTransformation:{{ if eq .Family "anthropic" }}{{ template "lightClampAnthropic" }}{{ if .Norm }}{{ template "effortKey" }}{{ end }}{{ else if .Norm }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}
+{{- else if .Norm }}{{ template "effortOnly" }}{{ end }}
+{{- end }}
+{{- /* failoverHealth: every model in a failover chain is evicted on a failure. */}}
+{{- define "failoverHealth" }}
+          health:
+            unhealthyExpression: '{{ .FailoverUnhealthyCEL }}'
+            eviction: {duration: {{ .FailoverEviction }}}
 {{- end }}
 ---
 apiVersion: v1
@@ -155,6 +181,16 @@ stringData:
       policies:
         timeout:
           responseIdleTimeout: 120s
+{{- with .R.FailoverRetry }}
+        # failover: chains in models.yaml. Retry is global, so the precondition
+        # limits it to requests routed to a chain. A retry picks a chain member
+        # again, and the failed one is evicted by then.
+        retry:
+          attempts: {{ .Attempts }}
+          backoff: {{ .Backoff }}
+          codes: [{{ .Codes }}]
+          precondition: '{{ .Precondition }}'
+{{- end }}
         transformations:
 {{- with .R.OAuthBetaCEL }}
           request:
@@ -222,9 +258,24 @@ stringData:
           params:
             apiKey: "{{ .AnthropicKey }}"
 {{- end }}
+{{- if .UseOpenRouter }}
+        # OPENROUTER_API_KEY comes from the passthrough Secret (env below), never this file.
+        - name: openrouter-direct
+          provider: openrouter
+          params:
+            apiKey: "$OPENROUTER_API_KEY"
+{{- end }}
 {{- range .Endpoints }}
         - name: {{ .Endpoint }}
+{{- if .Completions }}
+          provider:
+            custom:
+              providerOverride: {{ .Provider }}
+              formats:
+                - {type: completions{{ with .CompletionsPath }}, path: {{ . }}{{ end }}}
+{{- else }}
           provider: {{ if eq .Provider "openai" }}openAI{{ else }}{{ .Provider }}{{ end }}
+{{- end }}
 {{- if or .BaseURL (and .KeyEnv (ne .Auth "oauth")) }}
           params:
 {{- if .BaseURL }}
@@ -245,6 +296,8 @@ stringData:
 {{- end }}
 {{- end }}
       virtualModels:
+{{- /* The retry precondition from models.(*Resolved).FailoverRetry mirrors this
+     auto routing (Pinball's pick, then the fallback): change them together. */}}
         - name: auto
           routing: &pinball_routing
             conditional:
@@ -273,6 +326,32 @@ stringData:
             conditional:
               targets:
                 - {model: pinball-{{ .R.TierModel "heavy" }}}
+{{- with .R.FailoverVirtualModels }}
+        # failover: a chained model's name routes to failover groups over internal
+        # failover/<name>/<n> models (n = 0 is the primary), behind a size guard
+        # when a step sets prompt_tokens.
+{{- range . }}
+        - name: {{ .Name }}
+          routing:
+{{- if .Conditional }}
+            conditional:
+              targets:
+{{- range .Conditional }}
+{{- if .When }}
+                - {when: '{{ .When }}', model: {{ .Model }}}
+{{- else }}
+                - {model: {{ .Model }}}
+{{- end }}
+{{- end }}
+{{- else }}
+            failover:
+              targets:
+{{- range .Failover }}
+                - {model: {{ .Model }}, priority: {{ .Priority }}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
       # Copilot models carry a finalTransformation on the converted chat completions
       # body: normalize leading system/developer text into one plain-text system message
       # with copilot_cache_control (preserving any client breakpoint, defaulting to
@@ -289,13 +368,13 @@ stringData:
       # short utility calls do not burn reasoning tokens.
       models:
 {{- range .Entries }}
-{{- $light := eq (printf "%s" .Tier) "light" }}
-        - name: pinball-{{ .Name }}
+{{- $public := print "pinball-" .Name }}
+        - name: {{ $.R.ModelName $public }}
           visibility: internal
           provider: {reference: {{ .Ref }}}
           params: {model: {{ .Upstream }}}
-{{- if eq .Ref "copilot-completions" }}{{ template "copilotSystem" }}{{ if $light }}{{ if $.R.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $light }}
-          finalTransformation:{{ if eq .Ref "anthropic-direct" }}{{ template "lightClampAnthropic" }}{{ if $.R.NormalizeReasoningEffort }}{{ template "effortKey" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "lightClampOpenAINorm" }}{{ else }}{{ template "lightClampOpenAI" }}{{ end }}{{ else if $.R.NormalizeReasoningEffort }}{{ template "effortOnly" }}{{ end }}
+{{- template "transforms" .Transform }}
+{{- if $.R.Chained $public }}{{ template "failoverHealth" $.R }}{{ end }}
 {{- with $.SystemPrompt.YAMLTransformation 10 }}
 {{ . }}
 {{- end }}
@@ -320,14 +399,28 @@ stringData:
           provider: {reference: copilot-native}
 {{- end }}
 {{- range .Passthrough }}
-        - name: {{ .Name }}
+        - name: {{ $.R.ModelName .Name }}
+{{- if $.R.Chained .Name }}
+          visibility: internal
+{{- end }}
           provider: {reference: {{ .Ref }}}
           params: {model: {{ .Upstream }}}
-{{- if eq .Ref "copilot-completions" }}{{ template "copilotSystem" }}{{ end }}
+{{- template "transforms" .Transform }}
+{{- if $.R.Chained .Name }}{{ template "failoverHealth" $.R }}{{ end }}
 {{- if not .OAuth }}
 {{- with $.SystemPrompt.YAMLTransformation 10 }}
 {{ . }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- range .Steps }}
+        - name: {{ .Name }}
+          visibility: internal
+          provider: {reference: {{ .Ref }}}
+          params: {model: {{ .Upstream }}}
+{{- template "transforms" .Transform }}{{ template "failoverHealth" $.R }}
+{{- with $.SystemPrompt.YAMLTransformation 10 }}
+{{ . }}
 {{- end }}
 {{- end }}
 {{- if .DiscoverModels }}
@@ -448,7 +541,7 @@ spec:
                   key: GH_COPILOT_TOKEN
 {{- end }}
 {{- if .KeyEnvs }}
-          # passthrough api_key_env values come from a Secret you create; never rendered here.
+          # api_key_env and OPENROUTER_API_KEY values come from a Secret you create; never rendered here.
 {{- range .KeyEnvs }}
             - name: {{ . }}
               valueFrom:

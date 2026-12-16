@@ -1,12 +1,15 @@
 package k8s
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/jeefy/convergence/internal/config"
 	"github.com/jeefy/convergence/internal/prompts"
@@ -136,7 +139,13 @@ func TestNoCommandOverridesEntrypoint(t *testing.T) {
 
 func cfgData(t *testing.T, opts *ClusterOptions) string {
 	t.Helper()
-	for _, d := range renderDocs(t, opts) {
+	return configOf(t, renderDocs(t, opts))
+}
+
+// configOf returns the agentgateway config.yaml of rendered manifests.
+func configOf(t *testing.T, docs []map[string]any) string {
+	t.Helper()
+	for _, d := range docs {
 		if d["kind"] == "Secret" {
 			if sd, ok := d["stringData"].(map[string]any); ok {
 				if c, ok := sd["config.yaml"].(string); ok {
@@ -591,6 +600,17 @@ func TestModelsFilePassthroughEndpoint(t *testing.T) {
 	if _, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "direct", ModelsFile: pm, AnthropicKey: "k"}); err == nil {
 		t.Error("copilot pinball.models entry must fail when cluster provider is direct")
 	}
+	// A pool model has no base_url, so an ollama one is rejected, whether it
+	// comes from pinball.models or from a tier mapping.
+	for y, name := range map[string]string{
+		"pinball:\n  models:\n    qwen: {tier: heavy, provider: ollama, model: qwen4}\n": "qwen",
+		"copilot:\n  claude-haiku-5.5: ollama:qwen4\n":                                   "claude-haiku-5.5",
+	} {
+		_, err := RenderManifests(&ClusterOptions{Namespace: "x", Provider: "copilot", ModelsFile: modelsFile(t, y)})
+		if want := "models.yaml: pinball model " + name + ": provider ollama is not available on this cluster install"; err == nil || err.Error() != want {
+			t.Errorf("ollama pool model: err = %v, want %q", err, want)
+		}
+	}
 }
 
 func TestModelsFileTwoClaudeAccounts(t *testing.T) {
@@ -780,6 +800,107 @@ func TestCheckServiceMonitorCRDMissing(t *testing.T) {
 	err := CheckServiceMonitorCRD()
 	if err == nil || !strings.Contains(err.Error(), "kube-prometheus-stack") {
 		t.Fatalf("want CRD-missing error with hint, got %v", err)
+	}
+}
+
+func TestCheckPassthroughSecret(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls.log")
+	// Fake kubectl: Secret "full" has both keys, "partial" only A_KEY (and
+	// writes to stderr, which must not count as key names), "empty" none,
+	// "broken" fails without NotFound, anything else is NotFound. It prints what
+	// the real template prints: the non-empty key names, one per line.
+	script := `#!/bin/sh
+printf '%s\n' "$*" >>` + calls + `
+case "$*" in
+  *"get secret full "*) printf 'A_KEY\nB_KEY\n' ;;
+  *"get secret partial "*) printf 'A_KEY\n'; echo 'Warning: not a key name: B_KEY' >&2 ;;
+  *"get secret empty "*) ;;
+  *"get secret broken "*) echo 'Unable to connect to the server' >&2; exit 1 ;;
+  *) echo 'Error from server (NotFound): secrets "gone" not found' >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	keys := []string{"A_KEY", "B_KEY"}
+
+	if err := CheckPassthroughSecret("n", "full", keys); err != nil {
+		t.Fatalf("Secret with every key: %v", err)
+	}
+	// The one call: these arguments, and a template that prints the names of
+	// the non-empty keys only (run here with text/template, as kubectl does).
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "-n n get secret full -o go-template="
+	call, ok := strings.CutPrefix(strings.TrimSuffix(string(log), "\n"), prefix)
+	if !ok || strings.Contains(call, "\n") {
+		t.Fatalf("want one call kubectl %s<template>, got %q", prefix, log)
+	}
+	tmpl, err := template.New("keys").Parse(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		secret map[string]any
+		want   string
+	}{
+		{map[string]any{"data": map[string]any{"B_KEY": "Yg==", "A_KEY": "YQ==", "C_KEY": ""}}, "A_KEY\nB_KEY\n"},
+		{map[string]any{}, ""},
+	} {
+		var b strings.Builder
+		if err := tmpl.Execute(&b, c.secret); err != nil || b.String() != c.want {
+			t.Errorf("template on %v: got %q (%v), want %q", c.secret, b.String(), err, c.want)
+		}
+	}
+
+	err = CheckPassthroughSecret("n", "partial", keys)
+	if err == nil || !strings.Contains(err.Error(), "n/partial lacks B_KEY, which --models-file needs (an empty value counts as missing); set it before installing") ||
+		strings.Contains(err.Error(), "A_KEY") ||
+		!strings.HasSuffix(err.Error(), `: kubectl -n n patch secret partial --type merge -p '{"stringData":{"B_KEY":"<value>"}}'`) {
+		t.Fatalf("want a missing-key error naming only B_KEY, with a patch hint, got %v", err)
+	}
+	err = CheckPassthroughSecret("n", "empty", keys)
+	if err == nil || !strings.Contains(err.Error(), "n/empty lacks A_KEY, B_KEY, which --models-file needs") ||
+		!strings.Contains(err.Error(), "; set them before installing: kubectl -n n patch secret empty --type merge -p '") {
+		t.Fatalf("want an error naming both keys, got %v", err)
+	}
+	// The patch hint is a JSON merge patch that sets both keys.
+	_, p, _ := strings.Cut(err.Error(), " -p '")
+	var patch struct {
+		StringData map[string]string `json:"stringData"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(p, "'")), &patch); err != nil ||
+		len(patch.StringData) != 2 || patch.StringData["A_KEY"] != "<value>" || patch.StringData["B_KEY"] != "<value>" {
+		t.Fatalf("want a merge patch setting A_KEY and B_KEY, got %q (%v)", p, err)
+	}
+	err = CheckPassthroughSecret("n", "gone", keys)
+	if err == nil || !strings.Contains(err.Error(), "n/gone (--passthrough-secret) not found, but --models-file needs A_KEY, B_KEY from it") ||
+		!strings.HasSuffix(err.Error(), "(run kubectl create namespace n first if the namespace is new): kubectl -n n create secret generic gone --from-literal=A_KEY=<value> --from-literal=B_KEY=<value>") {
+		t.Fatalf("want a not-found error with a create hint, got %v", err)
+	}
+	err = CheckPassthroughSecret("n", "broken", keys)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || !strings.Contains(err.Error(), "Unable to connect to the server") || strings.Contains(err.Error(), "create secret") {
+		t.Fatalf("want the kubectl failure wrapped with its output, got %v", err)
+	}
+
+	before, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPassthroughSecret("n", "gone", nil); err != nil {
+		t.Fatalf("no keys: want nil, got %v", err)
+	}
+	after, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("no keys must not call kubectl, got %q", after[len(before):])
 	}
 }
 

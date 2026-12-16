@@ -17,7 +17,7 @@ func ParseImages(data []byte) ([]string, error) {
 		return nil, fmt.Errorf("parsing models.yaml: %w", err)
 	}
 	for _, n := range f.Images {
-		if !modelName.MatchString(n) || reserved[n] || strings.HasPrefix(n, "pinball-") {
+		if !modelName.MatchString(n) || reserved[n] || strings.HasPrefix(n, "pinball-") || strings.HasPrefix(n, failoverPrefix) {
 			return nil, fmt.Errorf("models.yaml: images: invalid model name %q", n)
 		}
 	}

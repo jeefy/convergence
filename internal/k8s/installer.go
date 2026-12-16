@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -55,8 +58,12 @@ type ClusterOptions struct {
 	ServiceMonitor       bool
 	ServiceMonitorLabels []string
 	MonitoringNamespace  string
-	PassthroughSecret    string // existing Secret whose keys are the passthrough api_key_env names
-	DryRun               bool
+	PassthroughSecret    string // existing Secret holding the PassthroughKeys
+	// PassthroughKeys is set by a RenderManifests call that succeeds: the
+	// PassthroughSecret keys the rendered gateway reads (passthrough,
+	// OpenRouter and failover step keys).
+	PassthroughKeys []string
+	DryRun          bool
 
 	ImageAgentGateway string
 	ImageStandIn      string
@@ -74,6 +81,11 @@ func (o *ClusterOptions) RequestLogEnabled() bool { return o.RequestLogDB != "" 
 
 const minRetention = 24 * time.Hour
 
+// RenderManifests renders the install manifests for opts. It fills defaults
+// into opts (among them RequestLogDB from RequestLogPostgres) and sets
+// PassthroughKeys, so render a ClusterOptions value once: a second render
+// with RequestLogPostgres fails as mutually exclusive with the RequestLogDB
+// the first one set.
 func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err := opts.OTel.Validate(); err != nil {
 		return "", err
@@ -157,7 +169,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	var override *models.Overrides
 	var pinball *models.Pinball
 	var passthrough []models.Passthrough
-	var imagesRaw []byte
+	var modelsRaw []byte
 	if opts.ModelsFile != "" {
 		raw, err := os.ReadFile(opts.ModelsFile)
 		if err != nil {
@@ -168,7 +180,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 			return "", err
 		}
 		override = &o
-		imagesRaw = raw
+		modelsRaw = raw
 		if pinball, err = models.ParsePinball(raw); err != nil {
 			return "", err
 		}
@@ -181,14 +193,14 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	res.Passthrough = passthrough
-	if res.Images, err = models.ParseImages(imagesRaw); err != nil {
+	if res.Images, err = models.ParseImages(modelsRaw); err != nil {
 		return "", err
 	}
 	if len(res.Images) > 0 && opts.Provider != "copilot" {
 		return "", fmt.Errorf("models.yaml: images needs --provider copilot")
 	}
 	for _, p := range passthrough {
-		if (p.Provider == models.UpstreamOllama && p.BaseURL == "") || (p.Provider == models.UpstreamCopilot && opts.Provider != "copilot") {
+		if !availableOnCluster(p.Provider, p.BaseURL, opts.Provider) {
 			return "", fmt.Errorf("models.yaml: passthrough.%s: provider %s is not available on this cluster install", p.Name, p.Provider)
 		}
 	}
@@ -196,9 +208,33 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 		return "", err
 	}
 	for _, m := range res.Models {
-		if m.UpstreamProvider == models.UpstreamOllama || (m.UpstreamProvider == models.UpstreamCopilot && opts.Provider != "copilot") {
+		// Pool models have no base_url, so an ollama one is always rejected.
+		if !availableOnCluster(m.UpstreamProvider, "", opts.Provider) {
 			return "", fmt.Errorf("models.yaml: pinball model %s: provider %s is not available on this cluster install", m.PinballName, m.UpstreamProvider)
 		}
+	}
+	failover, err := models.ParseFailover(modelsRaw)
+	if err != nil {
+		return "", err
+	}
+	for _, k := range slices.Sorted(maps.Keys(failover)) {
+		for i, s := range failover[k] {
+			// A step with neither base_url nor api_key_env uses the direct
+			// provider, whose key is the flag value: without it the step would
+			// render an empty key and fail every request. The hidden test flag
+			// --openai-base-url also passes, so the message leaves it out.
+			if opts.Provider == "direct" && s.BaseURL == "" && s.KeyEnv == "" {
+				if s.Provider == models.UpstreamAnthropic && opts.AnthropicKey == "" {
+					return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider anthropic needs api_key_env or --anthropic-key", k, i)
+				}
+				if s.Provider == models.UpstreamOpenAI && opts.OpenAIKey == "" && opts.OpenAIBaseURL == "" {
+					return "", fmt.Errorf("models.yaml: failover.%s[%d]: provider openai needs api_key_env or --openai-key", k, i)
+				}
+			}
+		}
+	}
+	if err := res.ApplyFailover(failover, "", opts.DiscoverModels); err != nil {
+		return "", err
 	}
 	data := newTemplateData(opts, res)
 	if opts.StandinPatternsFile != "" {
@@ -219,7 +255,22 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", fmt.Errorf("rendering k8s template: %w", err)
 	}
+	opts.PassthroughKeys = data.KeyEnvs
 	return buf.String(), nil
+}
+
+// availableOnCluster reports whether a model of provider at baseURL can be
+// served by a cluster installed with --provider clusterProvider: ollama needs
+// its own base_url (a cluster has no default Ollama URL) and copilot needs
+// --provider copilot.
+func availableOnCluster(provider, baseURL, clusterProvider string) bool {
+	switch provider {
+	case models.UpstreamOllama:
+		return baseURL != ""
+	case models.UpstreamCopilot:
+		return clusterProvider == "copilot"
+	}
+	return true
 }
 
 // DeleteNamespace removes the namespace (and everything in it) installed by RenderManifests.
@@ -308,6 +359,57 @@ func CheckServiceMonitorCRD() error {
 	out, err := exec.Command("kubectl", "get", "crd", serviceMonitorCRD, "-o", "name").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("--service-monitor needs the prometheus-operator CRD %s, which this cluster does not have (install kube-prometheus-stack or drop the flag): %s", serviceMonitorCRD, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// CheckPassthroughSecret fails when Secret ns/name is missing, or when one of
+// keys, the api_key_env names (OPENROUTER_API_KEY included) the pods read from
+// it, is absent or empty, so that new pods neither sit in
+// CreateContainerConfigError nor start with an empty key. kubectl fetches the
+// Secret and runs the template, so only the names of the non-empty keys reach
+// convergence; values are never parsed, printed or kept. With no keys there is
+// nothing to check.
+func CheckPassthroughSecret(ns, name string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	out, err := exec.Command("kubectl", "-n", ns, "get", "secret", name, "-o",
+		`go-template={{range $k, $v := .data}}{{if $v}}{{$k}}{{"\n"}}{{end}}{{end}}`).Output()
+	if err != nil {
+		var stderr string
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = strings.TrimSpace(string(exitErr.Stderr))
+		}
+		if !strings.Contains(stderr, "NotFound") {
+			return fmt.Errorf("checking passthrough Secret %s/%s: %w (output: %s)", ns, name, err, stderr)
+		}
+		lits := make([]string, len(keys))
+		for i, k := range keys {
+			lits[i] = "--from-literal=" + k + "=<value>"
+		}
+		return fmt.Errorf("passthrough Secret %s/%s (--passthrough-secret) not found, but --models-file needs %s from it; create it before installing (run kubectl create namespace %s first if the namespace is new): kubectl -n %s create secret generic %s %s",
+			ns, name, strings.Join(keys, ", "), ns, ns, name, strings.Join(lits, " "))
+	}
+	have := map[string]bool{}
+	for _, k := range strings.Fields(string(out)) {
+		have[k] = true
+	}
+	var missing, patch []string
+	for _, k := range keys {
+		if !have[k] {
+			missing = append(missing, k)
+			patch = append(patch, `"`+k+`":"<value>"`)
+		}
+	}
+	if len(missing) > 0 {
+		them := "it"
+		if len(missing) > 1 {
+			them = "them"
+		}
+		return fmt.Errorf("passthrough Secret %s/%s lacks %s, which --models-file needs (an empty value counts as missing); set %s before installing: kubectl -n %s patch secret %s --type merge -p '{\"stringData\":{%s}}'",
+			ns, name, strings.Join(missing, ", "), them, ns, name, strings.Join(patch, ","))
 	}
 	return nil
 }

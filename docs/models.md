@@ -10,9 +10,11 @@
 
 Cluster mode supports `copilot` and `direct`.
 
+OpenRouter is not a stack provider: `models.yaml` adds OpenRouter models one at a time (see **OpenRouter models** below).
+
 Copilot is reached through its chat completions API. For requests to Copilot models the gateway normalizes the leading `system` or `developer` message into one plain-text `system` message (Copilot ignored, for Claude models, system text sent as a list of content parts and the `developer` role) with `copilot_cache_control` preserved or defaulted to `{"type": "ephemeral"}` so OpenAI-format clients get prefix caching. Any subsequent mid-conversation `system` or `developer` messages are demoted to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate the conversation prompt cache.
 
-Light-tier Pinball models (`light` and `auto` requests scored into `light`) clamp output and reasoning tokens at the gateway: OpenAI/Copilot/Ollama routes cap `max_tokens` and `max_completion_tokens` at `4096` and cap any client-supplied `reasoning_effort` to `low` (when `normalize_reasoning_effort: true`, Pinball's word takes precedence); Anthropic direct routes cap `max_tokens` at `4096` and `thinking.budget_tokens` at `1024`. Standard and heavy tiers are left unclamped.
+Light-tier Pinball models (`light` and `auto` requests scored into `light`) clamp output and reasoning tokens at the gateway: OpenAI/Copilot/Ollama routes cap `max_tokens` and `max_completion_tokens` at `4096` and cap any client-supplied `reasoning_effort` to `low` (when `normalize_reasoning_effort: true`, Pinball's word takes precedence); Anthropic direct routes cap `max_tokens` at `4096` and `thinking.budget_tokens` at `1024`; OpenRouter routes, which can receive either request shape, apply both sets of caps. Failover steps of a light-tier model get the clamp for their own family. Standard and heavy tiers are left unclamped.
 
 ### Copilot cache breakpoints
 
@@ -123,7 +125,7 @@ pinball:
     - {prefix: "<skill>", instruction_markers: ["Task:"], instruction_end: "</skill>"}
 ```
 
-`normalize_reasoning_effort: true` makes the gateway send Pinball's per-model `reasoning_effort` upstream. Pinball (`0.9.0` and later) answers a normalized word for the chosen model in its `/check` reply (for example Copilot rejects `none` and `minimal`, and haiku-4.5 rejects any value); the gateway copies it into the ext_authz metadata and every `pinball-*` model sets `reasoning_effort` from it, next to the existing Copilot `messages` transformation. When Pinball sends none, the expression fails and agentgateway removes the field. Off by default; nothing is rendered then.
+`normalize_reasoning_effort: true` makes the gateway send Pinball's per-model `reasoning_effort` upstream. Pinball (`0.9.0` and later) answers a normalized word for the chosen model in its `/check` reply (for example Copilot rejects `none` and `minimal`, and haiku-4.5 rejects any value); the gateway copies it into the ext_authz metadata and every `pinball-*` model except OpenRouter ones sets `reasoning_effort` from it, next to the existing Copilot `messages` transformation. When Pinball sends none, the expression fails and agentgateway removes the field. Off by default; nothing is rendered then.
 
 ```yaml
 pinball:
@@ -149,7 +151,7 @@ passthrough:
   glm-5.2:         {provider: ollama,  model: glm-5.2}
 ```
 
-`provider` is `copilot`, `openai`, `anthropic` or `ollama`. Names must not be `auto`, `pinball`, `light`, `standard`, `heavy` or start with `pinball-`. On a cluster install, `ollama` entries need a `base_url` and `copilot` entries need `--provider copilot`.
+`provider` is `copilot`, `openai`, `anthropic`, `ollama` or `openrouter`. Names must not be `auto`, `pinball`, `light`, `standard`, `heavy` or start with `pinball-` or `failover/`. On a cluster install, `ollama` entries need a `base_url` and `copilot` entries need `--provider copilot`.
 
 **Image models.** With provider `copilot`, an `images:` list serves image generation models through agentgateway's native Copilot provider (it exchanges the GitHub token for a Copilot session token itself; copilot-api is not involved). Off by default; nothing is rendered without it.
 
@@ -167,7 +169,7 @@ passthrough:
   gemma4:  {provider: ollama, model: gemma4}   # local Ollama
 ```
 
-Local: export `OLLAMA_CLOUD_KEY` when running `init`, `restart` or `upgrade`; it is written to the 0600 `.env` (an existing value is kept if the variable is unset) and the rendered config only contains `${OLLAMA_CLOUD_KEY}`. Cluster: create the Secret yourself, e.g. `kubectl -n convergence create secret generic convergence-passthrough --from-literal=OLLAMA_CLOUD_KEY=...` (name via `--passthrough-secret`); the gateway reads each key from its environment. Keys never appear in rendered config or manifests. `STANDIN_SALT`, `GH_TOKEN`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are not allowed as `api_key_env`.
+Local: export `OLLAMA_CLOUD_KEY` when running `init`, `start`, `restart`, `login` or `upgrade`; it is written to the 0600 `.env` (an existing value is kept if the variable is unset) and the rendered config only contains `${OLLAMA_CLOUD_KEY}`. Cluster: create the Secret yourself, e.g. `kubectl -n convergence create secret generic convergence-passthrough --from-literal=OLLAMA_CLOUD_KEY=...` (name via `--passthrough-secret`); the gateway reads each key from its environment. Keys never appear in rendered config or manifests. `cluster install` checks the Secret before applying anything; see **Keys and Secrets** under [Failover](operations.md#failover). `STANDIN_SALT`, `GH_TOKEN`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are not allowed as `api_key_env`.
 
 **Two Claude Code accounts.** An `anthropic` entry with `auth: oauth` sends its key as `Authorization: Bearer` with `anthropic-beta: oauth-2025-04-20` (a Claude subscription token from `claude setup-token`) instead of `x-api-key`. The beta flag is appended to the client's own `anthropic-beta` value (Claude Code sends several), not substituted for it. The client's Convergence key is replaced by the account token and never reaches Anthropic. Give each account its own `api_key_env`; the client picks the account by model name.
 
@@ -178,6 +180,96 @@ passthrough:
 ```
 
 `auth: oauth` requires `provider: anthropic` and `api_key_env`. If you set `base_url`, include `/v1` (agentgateway appends `/messages`). Passthrough names may contain only letters, digits and `. _ : / -`. Omit `auth` to use a plain Anthropic API key from `api_key_env` (`x-api-key`). Run Claude Code with `ANTHROPIC_MODEL=claude-lf-sonnet`. Whether Anthropic permits subscription tokens through a gateway is governed by their terms; check them first. No per-token price is rendered for an `auth: oauth` entry: `insights` reports its requests apart from priced spend (see [Prices](insights.md#prices)).
+
+**OpenRouter models.** The `openrouter` family serves a model through [OpenRouter](https://openrouter.ai) with any stack provider, locally and on clusters. Use `openrouter:<vendor>/<model>` in a tier mapping, or `provider: openrouter` in `pinball.models`, `passthrough` and failover steps. Only the first colon separates the family, so suffixes such as `:free` stay part of the model id. As with every family prefix, the model after it is trimmed, and an empty one (`openrouter:` alone) is an error.
+
+```yaml
+copilot:
+  claude-haiku-5.5: openrouter:anthropic/claude-haiku-5.5
+passthrough:
+  qwen3-coder-free: {provider: openrouter, model: 'qwen/qwen3-coder:free'}
+```
+
+The key comes from `OPENROUTER_API_KEY`, or from the variable an entry names in `api_key_env`. Locally it lives in `.env`; on a cluster it lives in the passthrough Secret (see [Failover](operations.md#failover)). `base_url` selects another OpenRouter-compatible endpoint and must include the version path, as in `https://openrouter.ai/api/v1`. An entry with `base_url` and no `api_key_env` still reads `OPENROUTER_API_KEY`. An `auth: oauth` passthrough cannot use `api_key_env: OPENROUTER_API_KEY`: the shared OpenRouter provider reads that variable, so the subscription token would go to OpenRouter.
+
+OpenRouter receives the client's own request format: Messages stays Messages, and chat completions stay chat completions. It gets no Copilot transforms and no `normalize_reasoning_effort`. For `anthropic/*` models the gateway adds a top-level `cache_control: {"type": "ephemeral"}` to Messages and chat completions requests (OpenRouter's automatic prompt caching), but only when the request carries no `cache_control` anywhere, so client breakpoints are kept as sent. Responses (`/v1/responses`) requests get no default. Other vendors get no default; Gemini needs explicit breakpoints in message content. For `insights`, the price table has OpenRouter's published rates for `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5` and `google/gemini-4-neon`; any other OpenRouter model is unpriced (see [Prices](insights.md#prices)).
+
+### Failover chains (`failover:`)
+
+When the provider serving a model fails, a `failover:` chain sends the same request to that model's next step. Later requests skip the failed provider for a while. Clients keep using the same model names. Models without a chain are not retried and render as before. To turn a chain off, delete its entry (or the whole `failover:` block) and run `convergence restart`, or `cluster install` again on a cluster.
+
+```yaml
+failover:
+  claude-haiku-5.5:
+    - &local {provider: ollama, model: qwen4-35b-a3b, base_url: 'http://llm-host:8081', prompt_tokens: 48000}
+    - {provider: openrouter, model: anthropic/claude-haiku-5.5}
+  claude-sonnet-5.5: [{provider: openrouter, model: anthropic/claude-sonnet-5.5}, *local]
+```
+
+- **Chained models.** A key is either a Pinball model name (from the default pool or `pinball.models`) or a passthrough name.
+  - A Pinball key chains `pinball-<key>`. That is what `auto`, `pinball`, `light`, `standard`, `heavy` and the Pinball-unreachable fallback route to.
+  - A passthrough key chains that passthrough model. A name that is both chains both.
+  - Unknown keys and empty lists are errors. A passthrough with `auth: oauth` cannot be chained.
+- **Steps.** Each model gets 1 to 3 steps, tried in order.
+  - A step takes the passthrough fields `provider`, `model`, `base_url` and `api_key_env`, with the same checks, plus an optional `prompt_tokens`. An empty item (`~`, or a `-` with nothing after it, as when a step is commented out after its dash) is an error.
+  - A step's `base_url` must not contain credentials (`user:password@`). Put the key in the variable `api_key_env` names.
+  - `auth` is rejected, and a step cannot use the `api_key_env` of an `auth: oauth` passthrough, so a Claude subscription token never serves fall-through traffic.
+  - Outside provider `direct`, an `anthropic` or `openai` step without `base_url` needs `api_key_env`: the shared providers use the `direct` provider's keys. Under `cluster install --provider direct`, such a step without `api_key_env` needs the matching flag: `--anthropic-key` for `anthropic`, `--openai-key` for `openai`.
+  - A `copilot` step needs provider `copilot`, because copilot-api runs only then. On a cluster install that means `--provider copilot`.
+  - Locally, an `ollama` step without `base_url` uses `ollama_url`. On a cluster install, an `ollama` step needs `base_url`.
+  - YAML anchors and aliases work inside the block, as above. An alias cannot refer to an anchor defined outside `failover:`.
+- **`prompt_tokens`** skips a step when a request is too large for it.
+  - The gateway estimates the prompt at 2 tokens per 7 bytes of request body (Pinball's 3.5 characters per token). It does this on every route, including `light`, `standard` and `heavy`.
+  - JSON overhead and base64 images push the estimate up, so it errs toward skipping.
+  - The primary is never skipped.
+  - In `pinball.models`, `prompt_tokens` is what Pinball uses to choose a model. Here, the gateway enforces it.
+- **What falls through.** A 401, 402, 403, 408, 429, 500, 502, 503, 504 or 529 response, or no response at all (refused connection, connect timeout, DNS failure).
+  - The gateway evicts that provider from the chain for 30 s (longer after consecutive failures), then retries the request after 200 ms. The retry lands on the next step.
+  - It retries at most as many times as the longest chain has steps.
+  - Any other status, such as 400, 404, 413 or 422, goes back to the client, because the next provider would most likely reject the request too. A step with a wrong model id usually answers 400 or 404, so while the primary and any earlier steps are down, clients get that error and later steps are not tried.
+  - Errors after a streamed response has started are neither retried nor counted toward eviction.
+- **What is retried.** Only requests for chained models:
+  - a chained name, including `light`, `standard` or `heavy` when that tier's model is chained;
+  - `auto` or `pinball` when Pinball's pick is chained;
+  - `auto` or `pinball` when Pinball gives no usable pick and the fallback target is chained.
+
+  Unchained models, `opt-*` twins, `auth: oauth` passthroughs and discovery-mode routes (`pinball-live`, `*`) are never retried.
+- **Per-step transforms.**
+  - `system_prompt` applies on every step.
+  - Steps of a light-tier Pinball model get the light clamp for their own family. Passthrough chains have no tier, so their steps are not clamped.
+  - `copilot` steps get the Copilot system-message normalization.
+  - OpenRouter `anthropic/*` steps get the `cache_control` default on Messages and chat completions requests.
+- **`ollama` steps** speak chat completions only.
+  - Anthropic Messages requests (Claude Code) are translated to chat completions and posted to `/v1/chat/completions` on an OpenAI-compatible server such as llama-server.
+  - `base_url` works with or without `/v1`. Without a path the step posts to `/v1/chat/completions`; with a path, to `<path>/chat/completions`.
+  - `ollama` in tiers and passthrough is unchanged.
+- **API keys.** Steps read keys the same way other entries do (`OPENROUTER_API_KEY`, `api_key_env`). A key used only by a step is still required, and its provider is still rendered. Its price row follows the passthrough rules: a non-Ollama step with its own `base_url` gets none (see [Prices](insights.md#prices)). See [Failover](operations.md#failover) for `.env`, the cluster Secret and the install check.
+- **Generated names.** A chained name (`pinball-<key>` or the passthrough name, `<chained>` below) becomes a virtual model over the internal models `failover/<chained>/0` (the primary) to `failover/<chained>/3`, for example `failover/pinball-claude-haiku-5.5/0`. With `prompt_tokens`, it is a size guard over `failover/<chained>/all` and one `failover/<chained>/over-<N>` group per limit `N`; requests over a limit that leaves only the primary go straight to `failover/<chained>/0`. Passthrough, `pinball.models` and `images` names may not start with `failover/`.
+
+`convergence models` prints the chains after the tier table:
+
+```
+FAILOVER
+pinball-claude-haiku-5.5: copilot/claude-haiku-5.5 -> ollama/qwen4-35b-a3b (prompt_tokens 48000) -> openrouter/anthropic/claude-haiku-5.5
+pinball-claude-sonnet-5.5: copilot/claude-sonnet-5.5 -> openrouter/anthropic/claude-sonnet-5.5 -> ollama/qwen4-35b-a3b (prompt_tokens 48000)
+```
+
+Eviction, spend limits and troubleshooting are in [Failover](operations.md#failover).
+
+Limits:
+
+- A response served by a step reports the step's model (for example `qwen4-35b-a3b`), so clients can see the change.
+- A step that accepts the connection but sends no response headers is waited on.
+  - There is no per-model timeout. `responseIdleTimeout: 120s` only bounds gaps after the headers.
+  - A powered-off step host costs up to the 11 s connect timeout, once per eviction window.
+- A prompt that passes the size guard but does not fit the step gets the step's 400, which goes to the client.
+- With `normalize_reasoning_effort: true`, the steps of a Pinball model, except OpenRouter ones, send the `reasoning_effort` Pinball normalized for the Pinball model, not one for the step's model. A step that rejects that value answers 400, which goes to the client.
+- Standard and heavy steps have no output clamp, so a long reply on a small-context local model stops when its window fills.
+- A one-off moderation 403 evicts that provider for 30 s.
+- The light clamp and the `cache_control` default do not touch Responses (`/v1/responses`) bodies.
+- Request bodies over the 32 MiB retry buffer are not retried.
+- `/v1/models` lists the generated `failover/<chained>/all` and `failover/<chained>/over-<N>` virtual models. `visibility: internal` hides only the concrete ones. A chained Pinball key's `pinball-<key>` is a virtual model too, so it is listed and a client can request it by name, which bypasses Pinball's pick.
+- When every member of a chain fails, the gateway sends up to one more upstream request than the longest chain has steps before the last error reaches the client. If the chain is shorter than the longest one, it repeats an evicted member. A request too large for every step goes to the primary alone, and its retries go to the primary too.
 
 ### Using a Claude Code subscription (passthrough)
 

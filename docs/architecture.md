@@ -21,6 +21,9 @@ Every request to the gateway goes through the same steps.
                                   │      copilot: copilot-api :4141 ──► GitHub Copilot
                                   │      direct:  api.openai.com / api.anthropic.com
                                   │      ollama:  Ollama (host.docker.internal:11434 by default)
+                                  │      openrouter: openrouter.ai (openrouter models, failover steps)
+                                  │      (opt-in) failover: on an error or no response, evict that
+                                  │      provider for 30 s and retry on the next step in the chain
                                   │
                                   │ 5. ext_proc (response) ──► Stand-In
                                   │      tokens in the response are restored to the original values
@@ -32,6 +35,12 @@ Failure behavior is set in the gateway config:
 
 - Stand-In ext_proc: `failureMode: failClosed` by default. If Stand-In is unreachable, requests are rejected. `init --fail-open` (local) or `cluster install --fail-open` switch it to `failOpen`, where requests continue **unscrubbed**.
 - Pinball ext_authz: `failureMode: allow`. If Pinball is unreachable, the request goes to the standard-tier model. Pinball only chooses a model, so this doesn't affect confidentiality.
+- Failover chains (`failover:` in `models.yaml`, off by default):
+  - A chained model is a failover virtual model over its primary and up to 3 steps. Each member has a health rule: a listed error status, or no response, evicts that provider from the chain.
+  - A global `retry` policy then sends the request again after 200 ms, and the retry lands on the next step. A precondition limits retries to chained models.
+  - Stand-In processes the request once, before routing, and every step receives the same bytes as the primary: tokenized, or unscrubbed under `failOpen` while Stand-In is down. It processes the response once, on the response the client receives.
+  - Under `failClosed`, a Stand-In failure rejects the request before any upstream is tried, and that failure is not retried.
+  - See [Failover chains](models.md#failover-chains-failover).
 
 For Copilot models, a `finalTransformation` rewrites system text in the converted chat completions body to plain-text `system` messages (Copilot ignored content parts and the `developer` role for Claude models).
 
@@ -67,7 +76,7 @@ Secrets live only in `config.yaml` and `.env`. The rendered files are world-read
 | Path | Mode | Contents |
 |---|---|---|
 | `config.yaml` | 0600 | Engine, provider, sandbox, ports, `bind_address`, provider credentials (plaintext) |
-| `.env` | 0600 | Secrets injected into compose (`STANDIN_SALT`, API keys, Copilot token, passthrough keys) |
+| `.env` | 0600 | Secrets injected into compose (`STANDIN_SALT`, API keys, Copilot token, passthrough and failover keys such as `OPENROUTER_API_KEY`) |
 | `docker-compose.yaml` | 0644 | Rendered compose stack |
 | `agentgateway.yaml` | 0644 | Rendered gateway config (listeners, ext_proc/ext_authz, backends) |
 | `pinball.yaml` | 0644 | Model catalog and tier assignments, generated from the model mapping |
@@ -122,4 +131,4 @@ Services are `ClusterIP`. Reach the gateway with `kubectl port-forward svc/agent
 
 ## Model mapping
 
-`internal/models` is the single source for the pinball model pool, tiers, thresholds and per-provider upstream ids. `pinball.yaml` and the gateway's `auto` virtual model are both generated from it. Defaults are overridden by `~/.convergence/models.yaml` (local) or `cluster install --models-file`. See [Providers and model routing](models.md).
+`internal/models` is the single source for the pinball model pool, tiers, thresholds and per-provider upstream ids. `pinball.yaml` and the gateway's `auto` virtual model are both generated from it. So are failover chains, with their generated names, retry precondition and health rules; the compose and Kubernetes templates only lay them out. Defaults are overridden by `~/.convergence/models.yaml` (local) or `cluster install --models-file`. See [Providers and model routing](models.md).

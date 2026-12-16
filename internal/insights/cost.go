@@ -107,19 +107,22 @@ func knownReferences() []string {
 
 // CostSummary is the cost section of an Assessment. All money is USD.
 type CostSummary struct {
-	TotalCost         float64            `json:"total_cost"`
-	CostByTier        map[string]float64 `json:"cost_by_tier"`
-	PricedRows        int                `json:"priced_rows"`
-	TotalRows         int                `json:"total_rows"`
-	ReferenceProvider string             `json:"reference_provider"`
-	ReferenceModel    string             `json:"reference_model"`
-	ReferenceCost     float64            `json:"reference_cost"`
-	Savings           float64            `json:"savings"`
+	TotalCost            float64            `json:"total_cost"`
+	CostByTier           map[string]float64 `json:"cost_by_tier"`
+	CostByProvider       map[string]float64 `json:"cost_by_provider"`
+	PricedRowsByProvider map[string]int     `json:"priced_rows_by_provider"`
+	PricedRows           int                `json:"priced_rows"`
+	TotalRows            int                `json:"total_rows"`
+	ReferenceProvider    string             `json:"reference_provider"`
+	ReferenceModel       string             `json:"reference_model"`
+	ReferenceCost        float64            `json:"reference_cost"`
+	Savings              float64            `json:"savings"`
 	// SubscriptionRows counts requests served by a subscription passthrough
 	// (auth: oauth), which is billed by its plan and has no per-token price.
 	// SubscriptionListCost is what the gateway logged for them at the provider's
 	// list rate: a list-price equivalent, not spend. Neither is part of
-	// PricedRows, TotalCost, CostByTier, ReferenceCost or Savings.
+	// PricedRows, TotalCost, CostByTier, CostByProvider, PricedRowsByProvider,
+	// ReferenceCost or Savings.
 	SubscriptionRows     int     `json:"subscription_rows,omitempty"`
 	SubscriptionListCost float64 `json:"subscription_list_cost,omitempty"`
 	// Budget is set only with --budget-usd; it is informational and never blocks anything.
@@ -160,7 +163,14 @@ func ComputeCost(records []RequestRecord, reference string, subscription map[str
 	if err != nil {
 		return nil, err
 	}
-	c := &CostSummary{CostByTier: map[string]float64{}, TotalRows: len(records), ReferenceProvider: provider, ReferenceModel: model}
+	c := &CostSummary{
+		CostByTier:           map[string]float64{},
+		CostByProvider:       map[string]float64{},
+		PricedRowsByProvider: map[string]int{},
+		TotalRows:            len(records),
+		ReferenceProvider:    provider,
+		ReferenceModel:       model,
+	}
 	for i := range records {
 		r := &records[i]
 		if name, _ := r.Attributes[OriginalModelAttr].(string); subscription[name] {
@@ -175,9 +185,17 @@ func ComputeCost(records []RequestRecord, reference string, subscription map[str
 		if tier == "" {
 			tier = "unrouted"
 		}
+		// The provider that served the row, with the same fallback label as
+		// Assessment.Providers in analyze.go.
+		served := r.GenAIProviderName
+		if served == "" {
+			served = "default"
+		}
 		c.PricedRows++
 		c.TotalCost += r.Cost
 		c.CostByTier[tier] += r.Cost
+		c.CostByProvider[served] += r.Cost
+		c.PricedRowsByProvider[served]++
 		in, out := p.Rates(r.InputTokens)
 		c.ReferenceCost += (float64(r.InputTokens)*in + float64(r.OutputTokens)*out) / 1e6
 	}

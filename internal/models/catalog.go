@@ -40,7 +40,8 @@ type CatalogEntry struct {
 }
 
 // CatalogProvider groups CatalogEntry items under one agentgateway provider
-// key, the provider name agentgateway logs (copilot, anthropic, openai, ollama).
+// key, the provider name agentgateway logs (copilot, anthropic, openai, ollama,
+// openrouter).
 type CatalogProvider struct {
 	Provider string
 	Models   []CatalogEntry
@@ -51,7 +52,7 @@ type CatalogProvider struct {
 // the provider that bills it: a pair without an entry here is never given
 // another provider's rate, even when the model name matches.
 //
-// Sources, both read on 2026-12-16:
+// Sources, all read on 2026-12-16:
 //
 //   - copilot: https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
 //     (per-token rates of Copilot's usage-based billing; a plan's included AI
@@ -59,12 +60,24 @@ type CatalogProvider struct {
 //   - anthropic: https://platform.claude.com/docs/en/about-claude/pricing
 //     (API list prices; batch, fast mode and data residency pricing are not
 //     modelled)
+//   - openrouter: https://openrouter.ai/api/v1/models (the public model list;
+//     its pricing fields are USD per token, multiplied by 1,000,000 here, and
+//     a pricing.overrides entry with min_prompt_tokens is a tier; only the
+//     four models below are covered)
 //
 // A model the source lists no rate for is left out. On that date this was the
 // case for Copilot's gemini-4-argon, gemini-3.8-flash, claude-opus-5 and
 // claude-fable-5. When a rate changes, change it here and in Pinball's
 // PROVIDER_PRICES (src/pinball/optimize/settings.py), then update the digest
 // pinned in both repos (TestPriceTableDigest in internal/insights).
+//
+// OpenRouter's google/gemini-4-neon has no cache-write rate here. The list
+// gives about 0.0833 per 1M as its input_cache_write, below its input rate,
+// and OpenRouter's prompt caching guide
+// (https://openrouter.ai/docs/guides/best-practices/prompt-caching) charges a
+// Gemini cache write the input price plus a storage price, so that figure is
+// not the price of a written token. Without a cache-write rate agentgateway
+// prices written tokens at the input rate.
 //
 // agentgateway (v1.8.1) lays the rendered entries over its built-in catalog
 // per provider and model, so a pair that is missing here keeps the built-in
@@ -116,17 +129,29 @@ var CatalogRates = map[string]map[string]CatalogPrice{
 		"claude-fable-5-1":           {Rate: CatalogRate{Input: 10, Output: 50, CacheRead: 0.25, CacheWrite: 12.50, CacheWrite1h: 20}},
 		"claude-fable-5-2":           {Rate: CatalogRate{Input: 8, Output: 40, CacheRead: 0.20, CacheWrite: 10, CacheWrite1h: 16}},
 	},
+	UpstreamOpenRouter: {
+		"anthropic/claude-haiku-5.5": {
+			Rate: CatalogRate{Input: 0.10, Output: 0.50, CacheRead: 0.01, CacheWrite: 0.125, CacheWrite1h: 0.20},
+			Tiers: []CatalogTier{
+				{ContextOver: 100000, Rate: CatalogRate{Input: 0.50, Output: 2.50, CacheRead: 0.05, CacheWrite: 0.625, CacheWrite1h: 1}},
+			},
+		},
+		"anthropic/claude-sonnet-5.5": {Rate: CatalogRate{Input: 2, Output: 10, CacheRead: 0.10, CacheWrite: 2.50, CacheWrite1h: 4}},
+		"anthropic/claude-opus-5.5":   {Rate: CatalogRate{Input: 4, Output: 20, CacheRead: 0.20, CacheWrite: 5, CacheWrite1h: 8}},
+		"google/gemini-4-neon":        {Rate: CatalogRate{Input: 3, Output: 15, CacheRead: 0.15}},
+	},
 }
 
 // ModelCatalog builds the inline agentgateway modelCatalog entries for the
-// upstream models configured on r (pool + passthrough), looked up by provider
-// and model in CatalogRates. A pair without a published rate gets no entry.
-// Local Ollama models get 0/0 rates so agentgateway logs 0 instead of NULL.
+// upstream models configured on r (pool, passthrough and failover steps),
+// looked up by provider and model in CatalogRates. A pair without a published
+// rate gets no entry. Local Ollama models get 0/0 rates so agentgateway logs 0
+// instead of NULL.
 //
-// Two kinds of passthrough get no entry because the provider's per-token list
-// rate does not describe them: a custom base_url (another party's endpoint)
-// and auth: oauth (a Claude subscription token, billed by its plan and not by
-// the API price list).
+// Two kinds of entry get no rate because the provider's per-token list rate
+// does not describe them: a custom base_url (another party's endpoint) and
+// auth: oauth (a Claude subscription token, billed by its plan and not by the
+// API price list).
 func (r *Resolved) ModelCatalog() []CatalogProvider {
 	byProv := map[string]map[string]CatalogPrice{}
 	add := func(provider, model string) {
@@ -148,7 +173,7 @@ func (r *Resolved) ModelCatalog() []CatalogProvider {
 	for _, m := range r.Models {
 		add(m.UpstreamProvider, m.UpstreamModel)
 	}
-	for _, p := range r.Passthrough {
+	for _, p := range r.allEntries() {
 		if p.Provider != UpstreamOllama && (p.BaseURL != "" || p.Auth == AuthOAuth) {
 			continue
 		}

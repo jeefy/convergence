@@ -3,6 +3,7 @@ package telemetry
 import (
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 )
@@ -24,10 +25,12 @@ func fillGateway(st *Stats, s []Sample) {
 			g.Errors += x.Value
 		}
 	}
+	g.Retries = Sum(s, GWRetries, nil)
 	if Has(s, GWTokens) {
 		in := Sum(s, GWTokens, map[string]string{GWTokenTypeLabel: "input"})
 		out := Sum(s, GWTokens, map[string]string{GWTokenTypeLabel: "output"})
 		g.TokensIn, g.TokensOut = &in, &out
+		g.TokensByProvider = tokensByProvider(s)
 	}
 	for _, x := range s {
 		if strings.HasPrefix(x.Name, GWLatency) {
@@ -47,6 +50,19 @@ func fillGateway(st *Stats, s []Sample) {
 			}
 		}
 	}
+}
+
+// tokensByProvider sums input and output tokens per gen_ai_system. Cache read
+// and write series are left out, so the values add up to TokensIn + TokensOut.
+func tokensByProvider(s []Sample) map[string]float64 {
+	m := map[string]float64{}
+	for _, x := range s {
+		typ := x.Labels[GWTokenTypeLabel]
+		if x.Name == GWTokens && (typ == "input" || typ == "output") && !math.IsInf(x.Value, 0) {
+			m[x.Labels[GWSystemLabel]] += x.Value
+		}
+	}
+	return m
 }
 
 func fillStandIn(st *Stats, s []Sample) {
@@ -104,9 +120,11 @@ func Print(st *Stats, w io.Writer) {
 		} else {
 			line(w, "  Tokens:     not reported yet")
 		}
+		line(w, "  Retries:    %.0f", st.Gateway.Retries)
 		if st.Gateway.Latency != nil {
 			line(w, "  Latency:    p50: %.1fms, p90: %.1fms, p99: %.1fms", st.Gateway.Latency.P50, st.Gateway.Latency.P90, st.Gateway.Latency.P99)
 		}
+		breakdown(w, "Tokens by provider", st.Gateway.TokensByProvider)
 	}
 	line(w, "Stand-In")
 	if !st.StandIn.Available {

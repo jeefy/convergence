@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -98,6 +99,91 @@ agentgateway_request_duration_seconds{quantile="0.99"} 0.350
 	}
 	if math.IsNaN(st.Gateway.Requests) {
 		t.Error("nan")
+	}
+}
+
+func TestFillGateway_retriesAndTokensByProvider(t *testing.T) {
+	// Given agentgateway v1.8.1 series: retries carry HTTP labels and only
+	// exist after the first retry; token sums carry gen_ai_system and
+	// gen_ai_token_type, including cache series that must not be counted.
+	s, _ := ParseProm(strings.NewReader(`agentgateway_retries_total{backend="/llm:virtual-model:fo:0",protocol="llm",method="POST",status="200",reason="Upstream",bind="bind/3000",gateway="default/default",listener="default",route="internal/llm:request",route_rule="unknown"} 1
+agentgateway_retries_total{backend="/llm:virtual-model:failover/guard/all:5",protocol="llm",method="POST",status="200",reason="Upstream",bind="bind/3000",gateway="default/default",listener="default",route="internal/llm:request",route_rule="unknown"} 2
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_system="anthropic",gen_ai_token_type="input"} 100
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_system="anthropic",gen_ai_token_type="output"} 20
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_system="anthropic",gen_ai_token_type="input_cache_read"} 900
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_system="ollama",gen_ai_token_type="input"} 7
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_system="ollama",gen_ai_token_type="output"} 3
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_operation_name="chat",gen_ai_token_type="output"} 5
+`))
+	st := &Stats{}
+	fillGateway(st, s)
+	if st.Gateway.Retries != 3 {
+		t.Errorf("retries = %v, want 3", st.Gateway.Retries)
+	}
+	want := map[string]float64{"anthropic": 120, "ollama": 10, "": 5}
+	if len(st.Gateway.TokensByProvider) != len(want) {
+		t.Fatalf("tokens by provider = %v, want %v", st.Gateway.TokensByProvider, want)
+	}
+	for k, v := range want {
+		if st.Gateway.TokensByProvider[k] != v {
+			t.Errorf("tokens by provider[%q] = %v, want %v", k, st.Gateway.TokensByProvider[k], v)
+		}
+	}
+	// The breakdown adds up to the existing in/out totals.
+	if *st.Gateway.TokensIn+*st.Gateway.TokensOut != 135 {
+		t.Errorf("in+out = %v, want 135", *st.Gateway.TokensIn+*st.Gateway.TokensOut)
+	}
+
+	// Without retry or token series both stay empty.
+	none := &Stats{}
+	fillGateway(none, nil)
+	if none.Gateway.Retries != 0 || none.Gateway.TokensByProvider != nil {
+		t.Errorf("want zero retries and nil breakdown, got %v and %v", none.Gateway.Retries, none.Gateway.TokensByProvider)
+	}
+}
+
+func TestFillGateway_retriesWithoutTokensAndJSON(t *testing.T) {
+	// Retries are summed over every label set and do not depend on token series.
+	s, err := ParseProm(strings.NewReader(`agentgateway_retries_total{backend="/llm:virtual-model:fo:0",status="200",reason="Upstream"} 1
+agentgateway_retries_total{backend="/llm:virtual-model:fo:0",status="503",reason="Upstream"} 2
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &Stats{}
+	fillGateway(st, s)
+	if st.Gateway.Retries != 3 || st.Gateway.TokensIn != nil || st.Gateway.TokensByProvider != nil {
+		t.Errorf("retries without token series: retries=%v in=%v by=%v", st.Gateway.Retries, st.Gateway.TokensIn, st.Gateway.TokensByProvider)
+	}
+	// stats --json: retries always present, tokens_by_provider omitted when empty.
+	js, err := json.Marshal(st.Gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"retries":3`) || strings.Contains(string(js), "tokens_by_provider") {
+		t.Errorf("json = %s", js)
+	}
+
+	// Cache write and Inf values are left out of the breakdown, as in Sum.
+	s, err = ParseProm(strings.NewReader(`agentgateway_gen_ai_client_token_usage_sum{gen_ai_system="openrouter",gen_ai_token_type="input"} 7
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_system="openrouter",gen_ai_token_type="output"} 5
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_system="openrouter",gen_ai_token_type="input_cache_write"} 50
+agentgateway_gen_ai_client_token_usage_sum{gen_ai_system="copilot",gen_ai_token_type="input"} +Inf
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = &Stats{}
+	fillGateway(st, s)
+	if got := st.Gateway.TokensByProvider; len(got) != 1 || got["openrouter"] != 12 {
+		t.Errorf("tokens by provider = %v, want map[openrouter:12]", got)
+	}
+	js, err = json.Marshal(st.Gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"retries":0`) || !strings.Contains(string(js), `"tokens_by_provider":{"openrouter":12}`) {
+		t.Errorf("json = %s", js)
 	}
 }
 
