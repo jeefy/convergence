@@ -25,7 +25,7 @@ config:
           {{ .Provider }}:
             models:
 {{- range .Models }}
-              "{{ .Model }}": {rates: {{ .Rate.RatesYAML }}}
+              "{{ .Model }}": {{ .Price.YAML }}
 {{- end }}
 {{- end }}
 {{- end }}
