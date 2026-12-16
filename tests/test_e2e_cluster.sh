@@ -23,6 +23,15 @@ for resource in "Namespace" "Secret" "ConfigMap" "Deployment" "Service"; do
   fi
 done
 
+# Pods that read a ConfigMap only at startup carry its checksum (provider
+# copilot here; the live test below installs provider direct).
+for want in "checksum/pinball-config: " "checksum/copilot-api-idle-timeout: "; do
+  if ! grep -q "$want" <<<"$OUTPUT"; then
+    echo "ERROR: Rendered manifests missing pod-template annotation: $want"
+    exit 1
+  fi
+done
+
 if command -v kubectl >/dev/null 2>&1; then
   echo "==> Validating manifests against kubectl client schema..."
   echo "$OUTPUT" | kubectl apply --dry-run=client -f -
@@ -146,11 +155,13 @@ EOF
   PG_PASS="testpgpass123"
   PROMPT_FILE="$(mktemp)"
   printf 'E2E-CLUSTER-PROMPT-LINE\n' >"${PROMPT_FILE}"
-  "$BIN" cluster install --namespace="${NAMESPACE}" --provider=direct --openai-key=mock-key --anthropic-key=mock-key \
-    --models-file="${MODELS_FILE}" \
-    --openai-base-url="http://stub-upstream.${STUB_NS}.svc.cluster.local:8080/v1" \
-    --request-log-postgres --request-log-postgres-password="${PG_PASS}" \
-    --system-prompt --system-prompt-file="${PROMPT_FILE}"
+  # An array: the config rollout test below re-runs this exact install.
+  INSTALL_ARGS=(--namespace="${NAMESPACE}" --provider=direct --openai-key=mock-key --anthropic-key=mock-key
+    --models-file="${MODELS_FILE}"
+    --openai-base-url="http://stub-upstream.${STUB_NS}.svc.cluster.local:8080/v1"
+    --request-log-postgres --request-log-postgres-password="${PG_PASS}"
+    --system-prompt --system-prompt-file="${PROMPT_FILE}")
+  "$BIN" cluster install "${INSTALL_ARGS[@]}"
 
   echo "==> Waiting for Deployments and StatefulSets..."
   kubectl -n "${NAMESPACE}" rollout status "statefulset/request-log-postgres" --timeout=300s
@@ -210,10 +221,10 @@ EOF
   done
 
   TOKEN="ghp_$(python3 -c 'import secrets,string;print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(36)))')"
-  chat() {
+  chat() { # [secret to send, default ${TOKEN}]
     curl -s -D /tmp/chat.hdr -o /tmp/chat.out -w '%{http_code}' -X POST http://localhost:13000/v1/chat/completions \
       -H 'Content-Type: application/json' -H 'x-agw-caller: e2e-cluster' \
-      -d "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"my token is ${TOKEN} please echo\"}]}" || true
+      -d "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"my token is ${1:-$TOKEN} please echo\"}]}" || true
   }
 
   echo "==> Real chat request through gateway (secret must be scrubbed upstream, restored in reply)..."
@@ -326,6 +337,149 @@ assert n >= 1, n
   [ "$AFTER" = "$BEFORE" ] || { echo "ERROR: upstream received a request while Stand-In was down" >&2; exit 1; }
   kubectl -n "${NAMESPACE}" scale deployment/stand-in --replicas=2
   kubectl -n "${NAMESPACE}" rollout status deployment/stand-in --timeout=300s
+
+  echo "==> Config rollout: a re-install restarts a workload exactly when its startup-only config changed..."
+  # Pinball and Stand-In read their mounted ConfigMap only at startup, so the
+  # pod template carries its checksum. agentgateway reloads its config file
+  # itself: no install here may restart it.
+  live_pods() { # app: its pods that are not being deleted, as sorted "name uid" lines
+    kubectl -n "${NAMESPACE}" get pods -l "app=$1" -o json | python3 -c '
+import json, sys
+for p in sorted(json.load(sys.stdin)["items"], key=lambda p: p["metadata"]["name"]):
+    if "deletionTimestamp" not in p["metadata"]:
+        print(p["metadata"]["name"], p["metadata"]["uid"])'
+  }
+  deploy_state() { # app: generation, pod-template annotations and running pods
+    kubectl -n "${NAMESPACE}" get "deployment/$1" -o jsonpath='{.metadata.generation} {.spec.template.metadata.annotations}{"\n"}'
+    live_pods "$1"
+  }
+  checksum() { # app, annotation name after "checksum/"
+    kubectl -n "${NAMESPACE}" get "deployment/$1" -o jsonpath="{.spec.template.metadata.annotations.checksum/$2}"
+  }
+  is_sha256() { grep -Eq '^[0-9a-f]{64}$' <<<"$1"; }
+  # The install above again, plus any extra flags. --no-backup: the pre-install
+  # backup would dump the request log into the caller's ~/.convergence/backups.
+  reinstall() {
+    "$BIN" cluster install "${INSTALL_ARGS[@]}" --no-backup "$@" || return 1
+    local d
+    for d in stand-in pinball agentgateway; do
+      kubectl -n "${NAMESPACE}" rollout status "deployment/${d}" --timeout=300s || return 1
+    done
+  }
+  assert_untouched() { # app, deploy_state before
+    local now
+    now="$(deploy_state "$1")"
+    [ "${now}" = "$2" ] || { echo "ERROR: the install changed or restarted $1: '$2' -> '${now}'" >&2; return 1; }
+  }
+  assert_replaced() { # app, live_pods before: those pods are gone and two new ones run
+    local now pod uid
+    # Gone, not just terminating: an old pod still answers on open connections.
+    for pod in $(awk '{print $1}' <<<"$2"); do
+      kubectl -n "${NAMESPACE}" wait --for=delete "pod/${pod}" --timeout=180s || return 1
+    done
+    now="$(live_pods "$1")"
+    [ "$(grep -c . <<<"${now}")" = "2" ] || { echo "ERROR: $1 runs '${now}' after its rollout, want 2 pods" >&2; return 1; }
+    for uid in $(awk '{print $2}' <<<"$2"); do
+      if grep -qF "${uid}" <<<"${now}"; then echo "ERROR: $1 pod ${uid} survived its config change" >&2; return 1; fi
+    done
+  }
+  pinball_tiers() { # tiers the running Pinball pods pick for a short plain prompt (score -1), deduplicated
+    local pod port pid out
+    for pod in $(live_pods pinball | awk '{print $1}'); do
+      port="$(free_port)"
+      kubectl -n "${NAMESPACE}" port-forward "pod/${pod}" "${port}:9201" >/dev/null 2>&1 &
+      pid=$!
+      out=""
+      for _ in $(seq 1 20); do
+        out="$(curl -sf -X POST "http://localhost:${port}/check" -H 'Content-Type: application/json' \
+          -d '{"model":"auto","messages":[{"role":"user","content":"hello there"}]}' || true)"
+        [ -n "${out}" ] && break
+        sleep 0.5
+      done
+      kill "${pid}" 2>/dev/null || true
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["tier"])' <<<"${out}" 2>/dev/null || echo "no-answer:${pod}"
+    done | sort -u | xargs
+  }
+  chat_ok() { # secret: chat until 200 (the gateway reconnects to new Stand-In pods)
+    local code=000
+    for _ in $(seq 1 20); do
+      code="$(chat "$1")"
+      [ "${code}" = "200" ] && return 0
+      sleep 3
+    done
+    echo "ERROR: chat status ${code}" >&2
+    return 1
+  }
+  e2e_key() { echo "e2ekey_$(python3 -c 'import secrets,string;print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(24)))')"; }
+
+  PB_SUM="$(checksum pinball pinball-config)"
+  is_sha256 "${PB_SUM}" || { echo "ERROR: pinball pod template has no sha256 in checksum/pinball-config (got '${PB_SUM}')" >&2; exit 1; }
+  TIERS="$(pinball_tiers)"
+  [ "${TIERS}" = "light" ] || { echo "ERROR: default thresholds: want tier light, got '${TIERS}'" >&2; exit 1; }
+
+  echo "(a) same inputs: nothing is restarted"
+  PB="$(deploy_state pinball)"; SI="$(deploy_state stand-in)"; AGW="$(deploy_state agentgateway)"
+  reinstall
+  assert_untouched pinball "${PB}"
+  assert_untouched stand-in "${SI}"
+  assert_untouched agentgateway "${AGW}"
+  echo "pinball kept its pods: $(live_pods pinball | xargs)"
+
+  echo "(b) changed Pinball config: Pinball is rolled and serves it, the others stay"
+  PB_PODS="$(live_pods pinball)"
+  cat >>"${MODELS_FILE}" <<'EOF'
+pinball:
+  thresholds:
+    standard: -5
+EOF
+  reinstall
+  NEW_SUM="$(checksum pinball pinball-config)"
+  if [ "${NEW_SUM}" = "${PB_SUM}" ] || ! is_sha256 "${NEW_SUM}"; then
+    echo "ERROR: checksum/pinball-config did not follow the Pinball config: '${PB_SUM}' -> '${NEW_SUM}'" >&2
+    exit 1
+  fi
+  assert_replaced pinball "${PB_PODS}"
+  TIERS="$(pinball_tiers)"
+  [ "${TIERS}" = "standard" ] || { echo "ERROR: new thresholds: want tier standard, got '${TIERS}'" >&2; exit 1; }
+  assert_untouched stand-in "${SI}"
+  assert_untouched agentgateway "${AGW}"
+  echo "pinball rolled: checksum ${PB_SUM} -> ${NEW_SUM}, pods now: $(live_pods pinball | xargs)"
+
+  echo "(c) changed Stand-In patterns: Stand-In is rolled and applies them, the others stay"
+  PATTERNS_FILE="$(mktemp)"
+  cat >"${PATTERNS_FILE}" <<'EOF'
+tier_a:
+  - pattern: 'gh[pousr]_[A-Za-z0-9]{20,}'
+EOF
+  # Adding the flag changes the pod template itself (env and volume): this
+  # first roll is only the setup for the checksum test.
+  SI_PODS="$(live_pods stand-in)"
+  reinstall --standin-patterns-file="${PATTERNS_FILE}"
+  assert_replaced stand-in "${SI_PODS}"
+  SI_SUM="$(checksum stand-in stand-in-patterns)"
+  is_sha256 "${SI_SUM}" || { echo "ERROR: stand-in pod template has no sha256 in checksum/stand-in-patterns (got '${SI_SUM}')" >&2; exit 1; }
+  KEY="$(e2e_key)"
+  chat_ok "${KEY}"
+  RECEIVED="$(curl -sf "http://localhost:${STUB_PORT}/_received")"
+  grep -qF "${KEY}" <<<"${RECEIVED}" || { echo "ERROR: ${KEY} was scrubbed before a pattern covered it" >&2; exit 1; }
+
+  PB="$(deploy_state pinball)"; SI_PODS="$(live_pods stand-in)"
+  echo "  - pattern: 'e2ekey_[A-Za-z0-9]{24}'" >>"${PATTERNS_FILE}"
+  reinstall --standin-patterns-file="${PATTERNS_FILE}"
+  NEW_SUM="$(checksum stand-in stand-in-patterns)"
+  if [ "${NEW_SUM}" = "${SI_SUM}" ] || ! is_sha256 "${NEW_SUM}"; then
+    echo "ERROR: checksum/stand-in-patterns did not follow the patterns file: '${SI_SUM}' -> '${NEW_SUM}'" >&2
+    exit 1
+  fi
+  assert_replaced stand-in "${SI_PODS}"
+  KEY="$(e2e_key)"
+  chat_ok "${KEY}"
+  RECEIVED="$(curl -sf "http://localhost:${STUB_PORT}/_received")"
+  if grep -qF "${KEY}" <<<"${RECEIVED}"; then echo "ERROR: new Stand-In pods do not apply the new pattern" >&2; exit 1; fi
+  grep -qF "${KEY}" /tmp/chat.out || { echo "ERROR: scrubbed key was not restored in the reply" >&2; exit 1; }
+  assert_untouched pinball "${PB}"
+  assert_untouched agentgateway "${AGW}"
+  echo "stand-in rolled: checksum ${SI_SUM} -> ${NEW_SUM}, pods now: $(live_pods stand-in | xargs)"
 
   echo "==> Testing 'convergence cluster uninstall'..."
   trap - ERR

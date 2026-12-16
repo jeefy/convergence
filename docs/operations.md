@@ -29,6 +29,14 @@
 
 In cluster mode, `cluster install --service-monitor` renders prometheus-operator `ServiceMonitor`s for the three metrics ports plus a NetworkPolicy `allow-monitoring-to-metrics` that lets pods in `--monitoring-namespace` (default `monitoring`) scrape them through the default-deny policy. The monitors carry `release=prometheus-operator` unless you pass `--service-monitor-label key=value` (repeatable) to match your Prometheus `serviceMonitorSelector`. The flag fails before applying anything when the `servicemonitors.monitoring.coreos.com` CRD is absent.
 
+## Config changes on a cluster
+
+Re-running `convergence cluster install` with changed flags or files applies the new manifests. What takes effect when:
+
+- **agentgateway** reloads its mounted config file itself, within about a minute of the install (log line `loaded config from File`). Its pods are not restarted.
+- **Pinball** reads its config (ConfigMap `pinball-config`: models, tiers and the `pinball:` settings of `models.yaml`) only at startup. The pod template carries a checksum of the rendered config (`checksum/pinball-config`), so the install rolls the Deployment when that config changed and leaves the pods alone when it did not. Stand-In with `--standin-patterns-file` (`checksum/stand-in-patterns`) and the copilot-api shim (`checksum/copilot-api-idle-timeout`) work the same way.
+- A value that a pod reads from a Secret as an environment variable (Copilot token, request-log DSN, passthrough keys) is read when the container starts. After changing one, restart the workload, for example `kubectl -n convergence rollout restart deployment/copilot-api`.
+
 ## Observability
 
 Optional OTLP trace export, off by default. Convergence only configures the export; you run the collector or backend (OpenTelemetry Collector, Jaeger, Langfuse, Phoenix, Grafana Tempo, ...).
