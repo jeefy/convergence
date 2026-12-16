@@ -208,6 +208,35 @@ func TestPassthroughEndpointValidation(t *testing.T) {
 	}
 }
 
+// scoring.heavy_min_output_tokens (pinball 0.10.0+): a cap below it keeps a
+// request off the heavy tier; 0 turns the rule off.
+func TestPinballHeavyMinOutputTokens(t *testing.T) {
+	for y, want := range map[string]string{
+		"pinball:\n  scoring: {heavy_min_output_tokens: 2048}\n": "heavy_min_output_tokens: 2048",
+		"pinball:\n  scoring: {heavy_min_output_tokens: 0}\n":    "heavy_min_output_tokens: 0",
+	} {
+		p, err := ParsePinball([]byte(y))
+		if err != nil {
+			t.Fatalf("%q: %v", y, err)
+		}
+		r, _ := Resolve(config.ProviderCopilot, nil)
+		if err := r.ApplyPinball(p); err != nil {
+			t.Fatalf("%q: %v", y, err)
+		}
+		if got := strings.Join(r.ScoringLines(), ","); got != want {
+			t.Errorf("%q: scoring lines %q, want %q", y, got, want)
+		}
+	}
+	p, err := ParsePinball([]byte("pinball:\n  scoring: {heavy_min_output_tokens: -1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := Resolve(config.ProviderCopilot, nil)
+	if err := r.ApplyPinball(p); err == nil || !strings.Contains(err.Error(), "heavy_min_output_tokens must not be negative") {
+		t.Errorf("negative heavy_min_output_tokens: want an error naming the key, got %v", err)
+	}
+}
+
 func TestPinballKeywordsAndContextScoring(t *testing.T) {
 	y := []byte("pinball:\n  scoring: {large_context_tokens: 60000, very_large_context_tokens: 120000}\n  heavy_keywords: [refactor, \"root cause\"]\n  light_keywords: [titel]\n")
 	p, err := ParsePinball(y)
