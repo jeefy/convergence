@@ -50,3 +50,8 @@ Run `make lint` and `go test -race ./...` before declaring work done. Never comm
 - Minimal changes; match the surrounding code. Don't add dependencies without need (the Prometheus parser and JSONC editor are deliberately dependency-free).
 - Docs: concise and factual, no marketing, no cost-savings claims beyond what `insights` measures, no em dashes. Update the relevant page under `docs/` (README.md is a short index; keep it that way) and the `[Unreleased]`/v0.1.0 entry in `CHANGELOG.md` when behavior changes.
 - `docs/superpowers/` is gitignored local scratch; never commit it.
+
+## Context use
+
+- Batch independent lookups (file reads, searches, status checks) in one turn instead of one tool call per turn.
+- Read large files by line range and trim command output (`head`, `tail`, `grep`, `--stat`) to what the task needs.
