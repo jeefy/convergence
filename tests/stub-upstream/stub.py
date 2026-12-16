@@ -32,6 +32,9 @@ class H(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 data = b""
             self._send(200, data, "text/plain")
+        elif self.path == "/":
+            # the compose copilot-api healthcheck, so the stub can stand in for that service
+            self._send(200, b"ok", "text/plain")
         else:
             self._send(404, b"{}")
 
@@ -90,4 +93,5 @@ class H(BaseHTTPRequestHandler):
         self._send(200, json.dumps(resp).encode())
 
 
-ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+# An optional first argument is the listen port (default 8080); copilot-api's is 4141.
+ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1]) if len(sys.argv) > 1 else 8080), H).serve_forever()

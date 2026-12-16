@@ -109,10 +109,15 @@ func (s Settings) CELString() string {
 // expression returns the existing field on other paths; agentgateway removes
 // a key whose expression fails, which only happens there when the field was
 // absent to begin with. A null or empty system/instructions counts as
-// absent. agentgateway applies model policies only on its /v1 endpoints;
-// other paths are passed through untouched. Requests from the Pinball
-// optimizer's judge (x-agw-caller: eval-replay-judge) are left alone: the
-// judge grades replies and has its own system prompt.
+// absent. On chat completions the text goes in front of the client's own
+// leading system/developer message, inside that message, so the request keeps
+// one leading system message (a separate one would push the client's down to
+// second place, where the Copilot normalisation demotes it to user role).
+// The first message is bound once: indexing the list inside the map body
+// costs a list walk per message. agentgateway applies model policies only on
+// its /v1 endpoints; other paths are passed through untouched. Requests from
+// the Pinball optimizer's judge (x-agw-caller: eval-replay-judge) are left
+// alone: the judge grades replies and has its own system prompt.
 // Returns "" when there is nothing to render.
 func (s Settings) YAMLTransformation(indent int) string {
 	return s.YAMLTransformationModel(indent, "")
@@ -138,8 +143,10 @@ func (s Settings) YAMLTransformationModel(indent int, model string) string {
 		return `default(request.headers["x-agw-caller"], "") != "` + JudgeCaller + `" && request.path.startsWith("` + path + `")`
 	}
 	exprs := [][2]string{
-		// OpenAI chat completions: messages[].
-		{"messages", on("/v1/chat/") + ` ? [{"role": "system", "content": ` + p + `}] + llmRequest.messages : llmRequest.messages`},
+		// OpenAI chat completions: merged into a leading system/developer message
+		// (string or list-of-parts content; role and other keys kept), else
+		// prepended as a system message.
+		{"messages", on("/v1/chat/") + ` ? ` + p + `.with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages`},
 		// Anthropic Messages: system is a string, a list of text blocks, or absent.
 		{"system", on("/v1/messages") + ` ? [{"type": "text", "text": ` + p + `}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system`},
 		// OpenAI Responses: instructions string.
