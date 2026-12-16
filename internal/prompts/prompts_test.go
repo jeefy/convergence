@@ -124,6 +124,41 @@ func TestTransformationGuardsNull(t *testing.T) {
 	}
 }
 
+// On chat completions the prompt is merged into a leading system/developer
+// message (keeping its role and other keys, such as a cache breakpoint) and only
+// prepended as its own message when there is none.
+func TestChatMergesIntoLeadingSystemMessage(t *testing.T) {
+	s := Settings{Enabled: true}
+	var out struct{ Transformation map[string]string }
+	if err := yaml.Unmarshal([]byte(s.YAMLTransformation(0)), &out); err != nil {
+		t.Fatalf("yaml: %v", err)
+	}
+	expr := out.Transformation["messages"]
+	for _, want := range []string{
+		// the merge target: a first message with a system/developer role and string or list content
+		`ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list)`,
+		// merge keeps the message's other keys and puts the prompt first
+		`m == f ? m.merge({"content": `,
+		`m.content == "" ? p : p + "\n\n" + m.content`,
+		`[{"type": "text", "text": p}] + m.content`,
+		// no leading system message, or no messages at all: prepend
+		`size(ms) == 0 ? [{"role": "system", "content": p}] + ms`,
+		`: [{"role": "system", "content": p}] + ms))) : llmRequest.messages`,
+	} {
+		if !strings.Contains(expr, want) {
+			t.Errorf("messages expression lacks %q:\n%s", want, expr)
+		}
+	}
+	// the prompt literal and the message list are bound once (config size, and
+	// no list walk per message)
+	if n := strings.Count(expr, s.CELString()); n != 1 {
+		t.Errorf("prompt literal embedded %d times, want 1", n)
+	}
+	if n := strings.Count(expr, "ms["); n != 1 {
+		t.Errorf("message list indexed %d times, want 1 (ms[0], bound with with)", n)
+	}
+}
+
 // Text that Go accepts but a YAML parser rejects must fail at init, not when
 // the gateway starts: invalid UTF-8 (a cp1252 prompt file) and noncharacters.
 func TestValidateEncoding(t *testing.T) {

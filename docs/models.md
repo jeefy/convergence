@@ -14,6 +14,12 @@ Copilot is reached through its chat completions API. For requests to Copilot mod
 
 Light-tier Pinball models (`light` and `auto` requests scored into `light`) clamp output and reasoning tokens at the gateway: OpenAI/Copilot/Ollama routes cap `max_tokens` and `max_completion_tokens` at `4096` and cap any client-supplied `reasoning_effort` to `low` (when `normalize_reasoning_effort: true`, Pinball's word takes precedence); Anthropic direct routes cap `max_tokens` at `4096` and `thinking.budget_tokens` at `1024`. Standard and heavy tiers are left unclamped.
 
+### Copilot cache breakpoints
+
+The leading default above covers the system message. For the conversation after it, Copilot's Claude models cache automatically only while a request carries no cache breakpoint; once one is present, they cache up to the last breakpoint. So when no message carries `copilot_cache_control`, the gateway also adds `{"type": "ephemeral"}` to the last message of a continuing or agentic request (one with an `assistant` or `tool` message, or a non-empty `tools` list) if that message is a `user`, `tool`, `system` or `developer` message with content. A one-shot request without tools gets no tail breakpoint.
+
+Client breakpoints are passed through as sent, also on demoted messages, and switch the tail default off. Copilot keeps the first four breakpoints of a request, so the leading default is skipped when the client already sends four. Anthropic Messages and Responses requests to Copilot models are converted to chat completions before this step (client `cache_control` blocks do not survive the conversion) and get the same defaults.
+
 ## Model routing
 
 Pinball scores each request into a tier (`light`, `standard`, `heavy`). Convergence maps each tier to one pinball model, and each pinball model to an upstream model for your provider. `convergence models` shows the active mapping:
