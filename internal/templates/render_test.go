@@ -622,18 +622,34 @@ func TestCopilotSystemTextNormalised(t *testing.T) {
 			t.Fatalf("copilot render has model %s on %s", m.Name, m.Provider.Reference)
 		}
 		for _, want := range []string{
-			`m == llmRequest.messages[0]`,
+			// leading system/developer text becomes one plain-text system message,
+			// later system/developer messages go to user role
 			`m.role in ["system", "developer"]`,
-			`has(m.copilot_cache_control)`,
-			`{"type": "ephemeral"}`,
-			`{"role": "system", "content":`,
-			`{"role": "user", "content":`,
+			`{"role": m == first ? "system" : "user", "content":`,
 			`.join("\n\n")`,
 			"m.content != null",
+			// a client breakpoint is kept, also on a demoted message; the first
+			// message defaults to one unless the client already sends four
+			`has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control}`,
+			`m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}}`,
+			// default breakpoint on the last message: only when the client sent
+			// none, never on an assistant message, only on a continuing or agentic
+			// request, and never where it would be a fifth marker
+			`marks == 0 && last.role in ["user", "tool", "system", "developer"]`,
+			`type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0`,
+			`ms.exists(x, x.role in ["assistant", "tool"])`,
+			`has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0)`,
+			`size(ms.filter(x, x == first || x == last)) <= 4`,
+			`tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n`,
 		} {
 			if !strings.Contains(expr, want) {
 				t.Errorf("model %s: finalTransformation lacks %q: %q", m.Name, want, expr)
 			}
+		}
+		// The first and last message are bound once. Indexing the list inside
+		// the map body walks it for every message (quadratic on long histories).
+		if n := strings.Count(expr, "llmRequest.messages") + strings.Count(expr, "ms["); n != 3 {
+			t.Errorf("model %s: finalTransformation indexes the message list %d times, want ms[0] and ms[size(ms) - 1] once each: %q", m.Name, n-1, expr)
 		}
 	}
 	// Non-Copilot models must not get the Copilot messages transformation
