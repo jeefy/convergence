@@ -62,9 +62,12 @@ kind: ConfigMap
 metadata:
   name: stand-in-patterns
   namespace: {{ .Namespace }}
+{{- /* a block, so that the stand-in pod template can carry its checksum */}}
+{{- block "standinPatternsData" . }}
 data:
   patterns.yaml: |
 {{ .StandinPatterns }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: v1
@@ -449,6 +452,8 @@ kind: ConfigMap
 metadata:
   name: pinball-config
   namespace: {{ .Namespace }}
+{{- /* a block, so that the pinball pod template can carry its checksum */}}
+{{- block "pinballConfigData" . }}
 data:
   pinball.yaml: |
     # Schema of ghcr.io/jeefy/pinball:0.10.0 (heavy tier, thresholds, prompt_tokens).
@@ -487,6 +492,7 @@ data:
     light_keywords:{{ if not .R.LightKeywordLines }} []{{ end }}
 {{- range .R.LightKeywordLines }}
       {{ . }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -613,6 +619,12 @@ spec:
     metadata:
       labels:
         app: stand-in
+{{- if .StandinPatterns }}
+      annotations:
+        # Stand-In reads its patterns file only at startup. A changed checksum
+        # makes `cluster install` roll the Deployment.
+        checksum/stand-in-patterns: "{{ .ConfigSum "standinPatternsData" }}"
+{{- end }}
     spec:
       # Service env links (e.g. PINBALL_PORT=tcp://...) collide with app env vars.
       enableServiceLinks: false
@@ -700,6 +712,10 @@ spec:
     metadata:
       labels:
         app: pinball
+      annotations:
+        # Pinball reads its config only at startup. A changed checksum makes
+        # `cluster install` roll the Deployment.
+        checksum/pinball-config: "{{ .ConfigSum "pinballConfigData" }}"
     spec:
       # Service env links (e.g. PINBALL_PORT=tcp://...) collide with app env vars.
       enableServiceLinks: false
@@ -1043,6 +1059,8 @@ kind: ConfigMap
 metadata:
   name: copilot-api-idle-timeout
   namespace: {{ .Namespace }}
+{{- /* a block, so that the copilot-api pod template can carry its checksum */}}
+{{- block "copilotAPIShimData" . }}
 data:
   idle-timeout.js: |
     // Rendered by convergence. Bun.serve defaults idleTimeout to 10s, which cuts
@@ -1076,6 +1094,7 @@ data:
   bunfig.toml: |
     # Rendered by convergence: preload the idle-timeout shim (see idle-timeout.js).
     preload = ["/etc/copilot-api/idle-timeout.js"]
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -1091,6 +1110,10 @@ spec:
     metadata:
       labels:
         app: copilot-api
+      annotations:
+        # The shim is a subPath mount (never refreshed), preloaded at startup.
+        # A changed checksum makes `cluster install` roll the Deployment.
+        checksum/copilot-api-idle-timeout: "{{ .ConfigSum "copilotAPIShimData" }}"
     spec:
       enableServiceLinks: false
       containers:

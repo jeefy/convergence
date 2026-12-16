@@ -1,6 +1,11 @@
 package k8s
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"text/template"
+
 	"github.com/jeefy/convergence/internal/models"
 	"github.com/jeefy/convergence/internal/templates"
 )
@@ -31,6 +36,21 @@ type templateData struct {
 	KeyEnvs       []string
 	// StandinPatterns is the patterns file indented for a ConfigMap block scalar ("" = unset).
 	StandinPatterns string
+	// tmpl is the parsed manifests template; ConfigSum renders its blocks.
+	tmpl *template.Template
+}
+
+// ConfigSum returns the sha256 of the named template block as rendered with d.
+// The blocks wrap the data of ConfigMaps that their workload reads only at
+// startup. The sum goes into a pod-template annotation, so `cluster install`
+// rolls a Deployment exactly when that config changed. Never hash Secret
+// material this way: annotations are not secret.
+func (d *templateData) ConfigSum(block string) (string, error) {
+	var buf bytes.Buffer
+	if err := d.tmpl.ExecuteTemplate(&buf, block, d); err != nil {
+		return "", fmt.Errorf("rendering %s for its checksum: %w", block, err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), nil
 }
 
 func newTemplateData(opts *ClusterOptions, res *models.Resolved) *templateData {

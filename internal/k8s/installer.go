@@ -249,6 +249,7 @@ func RenderManifests(opts *ClusterOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parsing k8s template: %w", err)
 	}
+	data.tmpl = tmpl
 
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
