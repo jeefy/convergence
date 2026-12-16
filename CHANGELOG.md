@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Podman 6: `start` on a running stack and `upgrade` failed with `cannot index slice/array with type string`, and `status` fell back to HTTP probes, because Podman 6 made the `ps` template's `Labels` field a string. The running-services check now parses `podman ps --format json`, which has the same `Labels` map on Podman 4.9 (Ubuntu 24.04) through 6.2. Covered by unit tests and the `upgrade` step of `tests/test_e2e_local.sh`.
+- `cluster install` did not restart Pinball when only its config changed: the `pinball-config` ConfigMap was updated, but Pinball reads it once at startup, so new thresholds, keywords or tiers stayed unused until the pods were restarted by hand. The Pinball pod template now carries `checksum/pinball-config`, a sha256 of the rendered config, so the install rolls the Deployment exactly when that config changed. Stand-In with `--standin-patterns-file` (`checksum/stand-in-patterns`) and the copilot-api shim ConfigMap (`checksum/copilot-api-idle-timeout`) had the same gap and get the same annotation. agentgateway gets none: it reloads its config file itself. The first `cluster install` after upgrading rolls Pinball once, copilot-api once (provider `copilot`) and Stand-In once where a patterns file is set. Covered by unit tests and `tests/test_e2e_cluster.sh`; see "Config changes on a cluster" in `docs/operations.md`.
 
 ## [0.7.0] - 2026-12-07
 
