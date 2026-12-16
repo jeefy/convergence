@@ -13,6 +13,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- In `models.yaml` tier mappings, the model after a family prefix (`anthropic:`, `openai:`, `ollama:`, `copilot:` or `openrouter:`) is trimmed, and an empty one (for example `openai:` alone) is an error instead of an empty upstream model name.
+- Rendering the local stack (`init`, `start`, `restart`, `login`, `upgrade`) fails when `~/.convergence/.env` exists but cannot be read, instead of writing it again without the `api_key_env` values it held.
+- `cluster install` now fails, before applying anything, when the passthrough Secret holds an empty value for a key the rendered models read; such an install used to succeed. Set the value or remove the models that read the key.
+
+### Fixed
+
+- A `models.yaml` error for an invalid `api_key_env` (passthrough or failover step) no longer prints the value, which can be a pasted key.
+
+## [0.8.0] - 2026-12-16
+
+### Changed
+
 - Copilot `finalTransformation` on `messages` (compose and Kubernetes) now preserves or defaults `copilot_cache_control: {"type": "ephemeral"}` on the leading `system`/`developer` message and demotes mid-conversation `system`/`developer` messages to `user` role so upstream backends do not hoist them into the leading system prefix and invalidate conversation KV cache. A demoted message keeps its client breakpoint. When no message carries a client breakpoint, a continuing or agentic request (one with an `assistant` or `tool` message, or with `tools`) also gets a default breakpoint on its last message (`user`, `tool`, `system` or `developer` role with content): Copilot caches a conversation automatically only while the request carries no breakpoint, so with the leading default alone the history after the system message was not cached. Client breakpoints are passed through as sent and switch the tail default off; the leading default is skipped when the client already sends four, because Copilot keeps only the first four. Anthropic Messages and Responses requests to Copilot models are converted to chat completions first and get the same defaults. Covered by unit tests and a stub copilot-api phase in `tests/test_e2e_local.sh`.
 - `system_prompt` on `/v1/chat/completions` is now merged into the client's leading `system`/`developer` message, in front of its text (string or list-of-parts content; the role, `copilot_cache_control` and other fields are kept), instead of being prepended as a separate system message. A request without a leading `system`/`developer` message still gets one prepended. The separate message pushed the client's own system message to second place, where the Copilot transformation demoted it to `user` role. `/v1/responses` and `/v1/messages` are unchanged. Covered by unit tests and `tests/test_e2e_local.sh`.
 - Light-tier Pinball models (`pinball-<light>`) now clamp output and reasoning tokens at the gateway (`max_tokens`/`max_completion_tokens` capped at `4096`, client-supplied `reasoning_effort` capped to `low` on OpenAI/Copilot/Ollama unless overridden by `normalize_reasoning_effort`, and Anthropic `thinking.budget_tokens` capped at `1024`) to stop short utility calls (such as session titlers) from burning reasoning tokens.
@@ -21,15 +33,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - Price tables are keyed by provider and model. `internal/models/catalog.go` holds the published GitHub Copilot and Anthropic API rates (both pages read 2026-12-16; URLs and rules under "Prices" in `docs/insights.md`) in place of the earlier notional figures, for example Copilot `claude-opus-5.5` at 4/20 USD per million input/output tokens instead of 15/75, so logged costs change from the next `init`, `upgrade` or `cluster install`. The rendered `modelCatalog` (compose and Kubernetes) gains the Claude Haiku 5.5 price above 100,000 prompt tokens (`tiers`) and Anthropic's 1h cache-write rate (`cacheWriteDetails`). A pair without a published rate gets no rendered rate and never another provider's. Covered by unit tests, `tests/test_validate_configs.sh` (the pinned image accepts both keys) and `tests/test_e2e_local.sh`.
 - `insights --reference-model` takes `provider/model` (a bare model works when one provider prices it); the default stays Copilot's heavy-tier model, and `--json` adds `cost.reference_provider`. The `insights` reference table is derived from `internal/models/catalog.go`; a digest pinned in `TestPriceTableDigest` keeps it in sync with Pinball's `PROVIDER_PRICES` (in Pinball after `0.9.0`; the pinned `0.9.0` image keeps its earlier optimizer table).
 - A subscription passthrough (`auth: oauth`) and a non-Ollama passthrough with its own `base_url` no longer get a rendered per-token rate. `insights` lists subscription requests on their own line (`cost.subscription_rows` and `cost.subscription_list_cost` in `--json`, read from the `passthrough:` entries of `~/.convergence/models.yaml`) and keeps them out of the total, per-tier, budget and savings figures.
-- In `models.yaml` tier mappings, the model after a family prefix (`anthropic:`, `openai:`, `ollama:`, `copilot:` or `openrouter:`) is trimmed, and an empty one (for example `openai:` alone) is an error instead of an empty upstream model name.
-- Rendering the local stack (`init`, `start`, `restart`, `login`, `upgrade`) fails when `~/.convergence/.env` exists but cannot be read, instead of writing it again without the `api_key_env` values it held.
-- `cluster install` now fails, before applying anything, when the passthrough Secret holds an empty value for a key the rendered models read; such an install used to succeed. Set the value or remove the models that read the key.
 
 ### Fixed
 
 - Podman 6: `start` on a running stack and `upgrade` failed with `cannot index slice/array with type string`, and `status` fell back to HTTP probes, because Podman 6 made the `ps` template's `Labels` field a string. The running-services check now parses `podman ps --format json`, which has the same `Labels` map on Podman 4.9 (Ubuntu 24.04) through 6.2. Covered by unit tests and the `upgrade` step of `tests/test_e2e_local.sh`.
 - `cluster install` did not restart Pinball when only its config changed: the `pinball-config` ConfigMap was updated, but Pinball reads it once at startup, so new thresholds, keywords or tiers stayed unused until the pods were restarted by hand. The Pinball pod template now carries `checksum/pinball-config`, a sha256 of the rendered config, so the install rolls the Deployment exactly when that config changed. Stand-In with `--standin-patterns-file` (`checksum/stand-in-patterns`) and the copilot-api shim ConfigMap (`checksum/copilot-api-idle-timeout`) had the same gap and get the same annotation. agentgateway gets none: it reloads its config file itself. The first `cluster install` after upgrading rolls Pinball once, copilot-api once (provider `copilot`) and Stand-In once where a patterns file is set. Covered by unit tests and `tests/test_e2e_cluster.sh`; see "Config changes on a cluster" in `docs/operations.md`.
-- A `models.yaml` error for an invalid `api_key_env` (passthrough or failover step) no longer prints the value, which can be a pasted key.
 
 ## [0.7.0] - 2026-12-07
 
@@ -311,7 +319,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - The gateway has no authentication of its own: any local process can use your keys via `127.0.0.1:3000`, and in Kubernetes any pod the NetworkPolicy allows can.
 - Fail-closed means a Stand-In outage rejects requests.
 
-[Unreleased]: https://github.com/jeefy/convergence/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jeefy/convergence/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/jeefy/convergence/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jeefy/convergence/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jeefy/convergence/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeefy/convergence/compare/v0.4.3...v0.5.0
