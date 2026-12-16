@@ -476,7 +476,88 @@ func TestModelCatalog(t *testing.T) {
 	if cat[1].Provider != "copilot" || len(cat[1].Models) != 4 {
 		t.Errorf("unexpected copilot catalog: %+v", cat[1])
 	}
-	if cat[2].Provider != "ollama" || len(cat[2].Models) != 1 || cat[2].Models[0].Rate.RatesYAML() != `{input: "0", output: "0"}` {
+	if cat[2].Provider != "ollama" || len(cat[2].Models) != 1 || cat[2].Models[0].Price.YAML() != `{rates: {input: "0", output: "0"}}` {
 		t.Errorf("unexpected ollama catalog: %+v", cat[2])
+	}
+}
+
+// catalogYAML returns the rendered catalog entry of provider/model, or "".
+func catalogYAML(cat []CatalogProvider, provider, model string) string {
+	for _, p := range cat {
+		for _, e := range p.Models {
+			if p.Provider == provider && e.Model == model {
+				return e.Price.YAML()
+			}
+		}
+	}
+	return ""
+}
+
+func TestModelCatalogIsKeyedByProviderAndModel(t *testing.T) {
+	r, err := Resolve(config.ProviderCopilot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Passthrough = []Passthrough{
+		// The same model id at two providers: each gets its own provider's price.
+		{Name: "copilot-sonnet", Provider: UpstreamCopilot, Model: "claude-sonnet-5"},
+		{Name: "api-sonnet", Provider: UpstreamAnthropic, Model: "claude-sonnet-5"},
+		// Published for anthropic only: Copilot must not borrow that rate.
+		{Name: "copilot-opus-5", Provider: UpstreamCopilot, Model: "claude-opus-5"},
+		// An Anthropic id under the copilot provider (and the reverse) has no price.
+		{Name: "copilot-dashed", Provider: UpstreamCopilot, Model: "claude-opus-5-5"},
+		{Name: "api-dotted", Provider: UpstreamAnthropic, Model: "claude-fable-5.2"},
+		// A subscription token is flat rate; a custom base_url is another party's endpoint.
+		{Name: "claude-max-opus", Provider: UpstreamAnthropic, Model: "claude-opus-5-5", KeyEnv: "CLAUDE_MAX_TOKEN", Auth: AuthOAuth},
+		{Name: "proxy-fable", Provider: UpstreamAnthropic, Model: "claude-fable-5-2", BaseURL: "https://proxy.example/v1", KeyEnv: "PROXY_KEY"},
+		// A second API key at the provider's own endpoint is still the provider's price.
+		{Name: "api-haiku", Provider: UpstreamAnthropic, Model: "claude-haiku-5-5", KeyEnv: "OTHER_ANTHROPIC_KEY"},
+		{Name: "lan-gemma", Provider: UpstreamOllama, Model: "gemma4:26b", BaseURL: "http://10.0.0.2:11434/v1"},
+	}
+	cat := r.ModelCatalog()
+	for key, want := range map[[2]string]string{
+		{"copilot", "claude-sonnet-5"}:    `{rates: {input: "2.00", output: "10.00", cacheRead: "0.20", cacheWrite: "2.50"}}`,
+		{"anthropic", "claude-sonnet-5"}:  `{rates: {input: "2.00", output: "10.00", cacheRead: "0.20", cacheWrite: "2.50", cacheWriteDetails: {"1h": "4.00"}}}`,
+		{"copilot", "claude-opus-5"}:      "",
+		{"copilot", "claude-opus-5-5"}:    "",
+		{"anthropic", "claude-fable-5.2"}: "",
+		{"anthropic", "claude-opus-5-5"}:  "",
+		{"anthropic", "claude-fable-5-2"}: "",
+		{"copilot", "claude-opus-5.5"}:    `{rates: {input: "4.00", output: "20.00", cacheRead: "0.20", cacheWrite: "5.00"}}`,
+		// Priced by prompt length: the whole request moves to the tier above 100K tokens.
+		{"copilot", "claude-haiku-5.5"}:   `{rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125"}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625"}}]}`,
+		{"anthropic", "claude-haiku-5-5"}: `{rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125", cacheWriteDetails: {"1h": "0.20"}}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625", cacheWriteDetails: {"1h": "1.00"}}}]}`,
+		{"ollama", "gemma4:26b"}:          `{rates: {input: "0", output: "0"}}`,
+	} {
+		if got := catalogYAML(cat, key[0], key[1]); got != want {
+			t.Errorf("%s/%s:\n got %s\nwant %s", key[0], key[1], got, want)
+		}
+	}
+}
+
+func TestCatalogRatesAreWellFormed(t *testing.T) {
+	for provider, byModel := range CatalogRates {
+		for model, p := range byModel {
+			rates := []CatalogRate{p.Rate}
+			last := int64(0)
+			for _, tier := range p.Tiers {
+				if tier.ContextOver <= last {
+					t.Errorf("%s/%s: tiers must have increasing contextOver", provider, model)
+				}
+				last = tier.ContextOver
+				rates = append(rates, tier.Rate)
+			}
+			for _, r := range rates {
+				if r.Input <= 0 || r.Output < r.Input || (r.CacheRead != 0 && r.CacheRead >= r.Input) ||
+					(r.CacheWrite != 0 && r.CacheWrite <= r.Input) || (r.CacheWrite1h != 0 && r.CacheWrite1h <= r.CacheWrite) {
+					t.Errorf("%s/%s: implausible rate %+v", provider, model, r)
+				}
+			}
+		}
+	}
+	for v, want := range map[float64]string{0: "0", 4: "4.00", 0.1: "0.10", 12.5: "12.50", 0.125: "0.125", 0.075: "0.075", 0.01: "0.01"} {
+		if got := usd(v); got != want {
+			t.Errorf("usd(%v) = %q, want %q", v, got, want)
+		}
 	}
 }

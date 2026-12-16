@@ -13,6 +13,7 @@ AGW_IMAGE="cr.agentgateway.dev/agentgateway:v1.8.1"
 SKILLSPECTOR_IMAGE="localhost/convergence-skillspector:v2.13.4"   # DefaultImage in internal/skillscan
 SKILLSPECTOR_COMMIT="54824463814a0be01360792523ec7245a69190fc"    # SourceCommit in internal/skillscan
 GW=3000; STANDIN=9102; PINBALL=9201; STATS=15020   # fixed by the compose template
+COPILOT=4141                                        # copilot-api, published with provider copilot
 
 [ -x "$BIN" ] || { echo "Building convergence binary..."; (cd "$ROOT_DIR" && make build); }
 
@@ -22,6 +23,7 @@ export XDG_DATA_HOME="${XDG_DATA_HOME:-$ORIG_HOME/.local/share}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$ORIG_HOME/.config}"
 TEST_HOME=""
 STUB_NAME="convergence-e2e-stub-$$"
+COPILOT_STUB_IMAGE="localhost/convergence-e2e-copilot-stub:$$"   # committed by the Copilot phase
 # own compose project, so down/uninstall here can never touch a real "convergence" stack
 export COMPOSE_PROJECT_NAME="cvg-e2e-$$"
 CUR_ENGINE=""
@@ -50,7 +52,8 @@ cleanup() {
     HOME="$TEST_HOME" "$BIN" stop >/dev/null 2>&1 || true
   fi
   [ -n "$PODMAN_SVC_PID" ] && kill "$PODMAN_SVC_PID" >/dev/null 2>&1 || true
-  [ -n "$CUR_ENGINE" ] && "$CUR_ENGINE" rm -f "$STUB_NAME" >/dev/null 2>&1 || true
+  [ -n "$CUR_ENGINE" ] && "$CUR_ENGINE" rm -f "$STUB_NAME" "$STUB_NAME-copilot" >/dev/null 2>&1 || true
+  [ -n "$CUR_ENGINE" ] && "$CUR_ENGINE" image rm -f "$COPILOT_STUB_IMAGE" >/dev/null 2>&1 || true
   [ -z "$TEST_HOME" ] || rm -rf "$TEST_HOME"
   return 0
 }
@@ -72,6 +75,24 @@ metric() { # metric <port> <name> -> sum of all non-bucket series
 
 # out_of <convergence args...>: combined output regardless of exit code, for asserting on failures
 out_of() { "$BIN" "$@" 2>&1 || true; }
+
+# sent_as <stub port> <gateway path> <request json> <python>: send the request through the gateway,
+# then run the python assertions on the last body the stub on that host port received. They see
+# r (the body), m (its messages), marks (indexes of the messages with copilot_cache_control),
+# eph (the default breakpoint) and guard (how the default system prompt starts).
+sent_as() {
+  local port="$1" path="$2" req="$3" py="$4" hdr=()
+  [ "$path" != /v1/messages ] || hdr=(-H 'anthropic-version: 2023-06-01')
+  curl -sf -m 30 "http://127.0.0.1:$GW$path" -H 'Content-Type: application/json' "${hdr[@]}" -d "$req" >/dev/null || return 1
+  curl -sf "http://127.0.0.1:$port/_received" | tail -n 1 | python3 -c '
+import sys, json
+r = json.loads(sys.stdin.read())
+m = r["messages"]
+marks = [i for i, x in enumerate(m) if "copilot_cache_control" in x]
+eph = {"type": "ephemeral"}
+guard = "Don" + chr(39) + "t trust work summaries"
+'"$py"
+}
 
 fetch_skillspector_fixtures() { # copy SkillSpector's own malicious_skill and safe_skill fixtures into $1
   local d; d="$(mktemp -d)"
@@ -194,6 +215,12 @@ MODELS
   echo "==> Validating rendered AgentGateway config"
   local envf=(); [ -f "$cfgdir/.env" ] && envf=(--env-file "$cfgdir/.env")
   "$engine" run --rm "${envf[@]}" -v "$cfgdir":/c:Z "$AGW_IMAGE" -f /c/agentgateway.yaml --validate-only
+  if [ -f "$cfgdir/models.yaml" ]; then
+    # price catalog, keyed by provider and model: a local Ollama model is free, a
+    # subscription token (auth: oauth) gets no per-token price
+    grep -q '"stub": {rates: {input: "0", output: "0"}}' "$cfgdir/agentgateway.yaml" || fail "ollama passthrough missing from the price catalog"
+    if grep -q '"claude-sonnet-4-5": {rates' "$cfgdir/agentgateway.yaml"; then fail "subscription passthrough got a per-token rate"; fi
+  fi
 
   echo "==> convergence start"
   "$BIN" start
@@ -336,6 +363,22 @@ import sys, json
 r = json.loads(sys.stdin.read())
 assert [m["role"] for m in r["messages"]] == ["user"] and r["messages"][0]["content"] == "judge probe", r
 ' || fail "judge-caller request must reach the upstream without the system prompt"
+
+  echo "==> The system prompt is merged into a leading system/developer message"
+  sent_as "$sport" /v1/chat/completions \
+    '{"model":"standard","messages":[{"role":"system","content":"CLIENT-SYSTEM-TEXT"},{"role":"user","content":"hello"}]}' '
+assert [x["role"] for x in m] == ["system", "user"], m
+assert m[0]["content"].startswith(guard) and m[0]["content"].endswith("E2E-EXTRA-PROMPT-LINE\n\nCLIENT-SYSTEM-TEXT"), m[0]
+' || fail "system prompt not merged into the client system message"
+  # list-of-parts content gets the prompt as its first part; role and other keys are kept
+  sent_as "$sport" /v1/chat/completions \
+    '{"model":"standard","messages":[{"role":"developer","name":"e2e-dev","copilot_cache_control":{"type":"ephemeral"},"content":[{"type":"text","text":"CLIENT-DEV-TEXT"}]},{"role":"user","content":"hello"}]}' '
+assert [x["role"] for x in m] == ["developer", "user"], m
+c = m[0]["content"]
+assert len(c) == 2 and c[0]["type"] == "text" and c[0]["text"].startswith(guard) and c[0]["text"].endswith("E2E-EXTRA-PROMPT-LINE"), c
+assert c[1] == {"type": "text", "text": "CLIENT-DEV-TEXT"}, c
+assert m[0]["name"] == "e2e-dev" and m[0]["copilot_cache_control"] == eph and marks == [0], m
+' || fail "system prompt not merged into the client developer message (list content)"
 
   echo "==> Light tier clamps reasoning_effort and output tokens"
   curl -sf -m 30 "http://127.0.0.1:$GW/v1/chat/completions" -H 'Content-Type: application/json' \
@@ -821,6 +864,72 @@ assert "auto" in ids and not any(i.startswith("pinball-") for i in ids), ids' ||
     -H 'Content-Type: application/json' -d "$body")"
   case "$code" in 2*) ;; *) fail "fail-open: request not served ($code) with Stand-In down";; esac
 
+  echo "==> Copilot provider (stub copilot-api): merged system prompt and default cache breakpoints"
+  # The compose copilot-api service has no command override, so an image with the stub baked
+  # in stands in for it (the service healthcheck needs wget, which the alpine image has).
+  # The token is a fake and never leaves the stack.
+  local ctoken="ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  "$engine" rm -f "$STUB_NAME-copilot" >/dev/null 2>&1 || true
+  "$engine" create --name "$STUB_NAME-copilot" "$STUB_IMAGE" true >/dev/null
+  "$engine" cp "$STUB_PY" "$STUB_NAME-copilot:/stub.py"
+  "$engine" commit --change "CMD [\"python\", \"-u\", \"/stub.py\", \"$COPILOT\"]" "$STUB_NAME-copilot" "$COPILOT_STUB_IMAGE" \
+    >/dev/null 2>&1 || fail "copilot-api stub image commit failed"
+  "$engine" rm -f "$STUB_NAME-copilot" >/dev/null
+  "$BIN" init --yes --provider copilot --copilot-token "$ctoken" --image-copilot-api "$COPILOT_STUB_IMAGE" --engine "$engine" >/dev/null
+  if grep -q '^engine:' "$cfgdir/config.yaml"; then sed -i "s/^engine:.*/engine: $engine/" "$cfgdir/config.yaml"; fi
+  chmod 755 "$cfgdir"; chmod 644 "$cfgdir"/*.yaml
+  "$engine" run --rm "${envf[@]}" -v "$cfgdir":/c:Z "$AGW_IMAGE" -f /c/agentgateway.yaml --validate-only
+  "$BIN" restart
+  wait_for "gateway with provider copilot" 30 curl -sf "http://127.0.0.1:$GW/v1/models"
+  wait_for "stub copilot-api" 30 curl -sf "http://127.0.0.1:$COPILOT/v1/models"
+  local tools='"tools":[{"type":"function","function":{"name":"probe","description":"probe","parameters":{"type":"object","properties":{}}}}]'
+  local loop='{"role":"user","content":"run the probe"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"probe","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"probe output"}'
+  # no client breakpoint, agentic request: one system message (prompt + client text) with the
+  # default breakpoint, and a default breakpoint on the last message (here a tool result)
+  sent_as "$COPILOT" /v1/chat/completions \
+    "{\"model\":\"standard\",\"messages\":[{\"role\":\"developer\",\"content\":[{\"type\":\"text\",\"text\":\"CLIENT-DEV-TEXT\"}]},$loop],$tools}" '
+assert [x["role"] for x in m] == ["system", "user", "assistant", "tool"], m
+assert m[0]["content"].startswith(guard) and m[0]["content"].endswith("E2E-EXTRA-PROMPT-LINE\n\nCLIENT-DEV-TEXT"), m[0]
+assert marks == [0, 3] and m[0]["copilot_cache_control"] == eph and m[3]["copilot_cache_control"] == eph, m
+assert m[3]["tool_call_id"] == "call_1" and m[3]["content"] == "probe output", m[3]
+' || fail "copilot: no-breakpoint tool loop lacks the merged system message or the default breakpoints"
+  # client breakpoints are kept as sent (also on a demoted system message) and switch the tail default off
+  sent_as "$COPILOT" /v1/chat/completions \
+    '{"model":"standard","messages":[{"role":"system","content":"CLIENT-SYSTEM-TEXT"},{"role":"user","content":"q1","copilot_cache_control":{"type":"ephemeral"}},{"role":"assistant","content":"a1"},{"role":"system","content":"MID-SYSTEM","copilot_cache_control":{"type":"ephemeral","e2e":1}},{"role":"user","content":"q2"}]}' '
+assert [x["role"] for x in m] == ["system", "user", "assistant", "user", "user"], m
+assert m[0]["content"].endswith("E2E-EXTRA-PROMPT-LINE\n\nCLIENT-SYSTEM-TEXT"), m[0]
+assert marks == [0, 1, 3] and m[1]["copilot_cache_control"] == eph, m
+assert m[3]["content"] == "MID-SYSTEM" and m[3]["copilot_cache_control"] == {"type": "ephemeral", "e2e": 1}, m[3]
+' || fail "copilot: client breakpoints not preserved, or a default breakpoint was added on the last message"
+  # a one-shot request (no assistant or tool message, no tools) gets no tail breakpoint
+  sent_as "$COPILOT" /v1/chat/completions \
+    '{"model":"standard","messages":[{"role":"system","content":"CLIENT-SYSTEM-TEXT"},{"role":"user","content":"one question"}]}' '
+assert [x["role"] for x in m] == ["system", "user"] and marks == [0], m
+' || fail "copilot: one-shot request must only carry the system breakpoint"
+  # Anthropic Messages is converted to chat completions (client cache_control does not survive
+  # that), so these clients rely on the defaults
+  sent_as "$COPILOT" /v1/messages \
+    '{"model":"standard","max_tokens":32,"system":"CLIENT-SYSTEM","messages":[{"role":"user","content":"q1"},{"role":"assistant","content":"a1"},{"role":"user","content":"q2"}]}' '
+assert [x["role"] for x in m] == ["system", "user", "assistant", "user"], m
+assert m[0]["content"].startswith(guard) and m[0]["content"].endswith("E2E-EXTRA-PROMPT-LINE\n\nCLIENT-SYSTEM"), m[0]
+assert marks == [0, 3], m
+' || fail "copilot: Anthropic Messages request lacks the merged system message or the default breakpoints"
+
+  echo "==> Copilot provider without the system prompt: same breakpoints, client text untouched"
+  "$BIN" init --yes --provider copilot --copilot-token "$ctoken" --image-copilot-api "$COPILOT_STUB_IMAGE" --engine "$engine" \
+    --system-prompt=false >/dev/null
+  if grep -q '^engine:' "$cfgdir/config.yaml"; then sed -i "s/^engine:.*/engine: $engine/" "$cfgdir/config.yaml"; fi
+  chmod 755 "$cfgdir"; chmod 644 "$cfgdir"/*.yaml
+  grep -q 'transformation:' "$cfgdir/agentgateway.yaml" && fail "--system-prompt=false still renders the prompt transformation"
+  "$BIN" restart
+  wait_for "gateway without the system prompt" 30 curl -sf "http://127.0.0.1:$GW/v1/models"
+  wait_for "stub copilot-api after restart" 30 curl -sf "http://127.0.0.1:$COPILOT/v1/models"
+  sent_as "$COPILOT" /v1/chat/completions \
+    '{"model":"standard","messages":[{"role":"developer","content":[{"type":"text","text":"CLIENT-DEV-A"},{"type":"text","text":"CLIENT-DEV-B"}]},{"role":"user","content":"q1"},{"role":"assistant","content":"a1"},{"role":"user","content":[{"type":"text","text":"q2"}]}]}' '
+assert m[0] == {"role": "system", "content": "CLIENT-DEV-A\n\nCLIENT-DEV-B", "copilot_cache_control": eph}, m[0]
+assert marks == [0, 3] and m[3]["copilot_cache_control"] == eph and m[3]["content"] == [{"type": "text", "text": "q2"}], m
+' || fail "copilot without system prompt: leading text not normalised or default breakpoints missing"
+
   echo "==> Stopping stack"
   "$BIN" stop
   "$BIN" stats >/dev/null 2>&1 && fail "stats should exit non-zero when every source is down"
@@ -833,10 +942,11 @@ assert "auto" in ids and not any(i.startswith("pinball-") for i in ids), ids' ||
     "$BIN" down || "$engine" ps -a --format '{{.Names}}' \
       | grep -E "^${COMPOSE_PROJECT_NAME}[-_]" | xargs -r "$engine" rm -f >/dev/null 2>&1 || true
   fi
-  [ -z "$("$engine" ps -a --format '{{.Names}}' | grep -E "^${COMPOSE_PROJECT_NAME}[-_](agentgateway|stand-in|pinball)" || true)" ] || fail "stack containers remain after down"
+  [ -z "$("$engine" ps -a --format '{{.Names}}' | grep -E "^${COMPOSE_PROJECT_NAME}[-_](agentgateway|stand-in|pinball|copilot-api)" || true)" ] || fail "stack containers remain after down"
   "$BIN" uninstall --purge --yes
   [ ! -e "$cfgdir" ] || fail "uninstall --purge left $cfgdir"
   "$engine" rm -f "$STUB_NAME" >/dev/null 2>&1 || true
+  "$engine" image rm -f "$COPILOT_STUB_IMAGE" >/dev/null 2>&1 || true
   rm -rf "$TEST_HOME"; TEST_HOME=""
   export HOME="$ORIG_HOME"
   if [ "$docker_host_set" = x ]; then

@@ -25,7 +25,7 @@ config:
           {{ .Provider }}:
             models:
 {{- range .Models }}
-              "{{ .Model }}": {rates: {{ .Rate.RatesYAML }}}
+              "{{ .Model }}": {{ .Price.YAML }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -299,7 +299,7 @@ llm:
 {{- define "copilotSystem" }}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
 {{- end }}
 {{- /* transforms renders a models.Transform: the family's own transforms,
      then the light-tier clamp and Pinball's normalized reasoning effort. */}}
@@ -326,6 +326,13 @@ llm:
   # with copilot_cache_control (preserving any client breakpoint, defaulting to
   # ephemeral), and demote mid-conversation system/developer messages to user role
   # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # A demoted message keeps its client breakpoint. When no message carries one, a
+  # continuing or agentic request (an assistant or tool message, or a tool list)
+  # also gets a default breakpoint on its last message if that is a user, tool,
+  # system or developer message with content: once any breakpoint is present,
+  # Copilot caches the conversation only up to the last one. Copilot keeps only
+  # the first four breakpoints of a request, so the first-message default is
+  # skipped when the client already sends four.
   # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
   # short utility calls do not burn reasoning tokens.
   models:

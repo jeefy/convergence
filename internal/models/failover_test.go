@@ -194,12 +194,22 @@ func TestApplyFailoverRoutesAndEndpoints(t *testing.T) {
 	prices := map[string]string{}
 	for _, p := range r.ModelCatalog() {
 		for _, m := range p.Models {
-			prices[p.Provider+"/"+m.Model] = m.Rate.Input
+			prices[p.Provider+"/"+m.Model] = usd(m.Price.Rate.Input)
 		}
 	}
-	for k, v := range map[string]string{"ollama/qwen4-35b-a3b": "0", "openrouter/anthropic/claude-haiku-5.5": "0.10", "openrouter/google/gemini-4-neon": "3.00"} {
-		if prices[k] != v {
-			t.Errorf("catalog %s = %q, want %q", k, prices[k], v)
+	// A step is priced like a passthrough entry: by its provider and model, an
+	// Ollama step at 0 on its own base_url too, and no rate ("") for another
+	// provider's step or entry on its own base_url (the gemini step, or-stub).
+	for k, v := range map[string]string{
+		"ollama/qwen4-35b-a3b":                   "0",
+		"ollama/glm-5.2":                         "0",
+		"openrouter/anthropic/claude-haiku-5.5":  "0.10",
+		"openrouter/anthropic/claude-sonnet-5.5": "2.00",
+		"openrouter/google/gemini-4-neon":        "",
+		"openrouter/anthropic/claude-opus-5.5":   "",
+	} {
+		if got, ok := prices[k]; got != v || ok != (v != "") {
+			t.Errorf("catalog %s = %q (present %t), want %q", k, got, ok, v)
 		}
 	}
 }

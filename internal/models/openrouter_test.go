@@ -72,10 +72,12 @@ func TestOpenRouterPinballModelsPricesAndTransforms(t *testing.T) {
 	if len(or.Models) != 2 {
 		t.Fatalf("openrouter catalog: %+v", or)
 	}
-	if got := or.Models[0].Model + " " + or.Models[0].Rate.RatesYAML(); got != `anthropic/claude-haiku-5.5 {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125"}` {
+	// OpenRouter's own rates: the prompt-length tier and the 1h cache write for
+	// Haiku 5.5, and no cache-write rate for Gemini (see CatalogRates).
+	if got := or.Models[0].Model + " " + or.Models[0].Price.YAML(); got != `anthropic/claude-haiku-5.5 {rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125", cacheWriteDetails: {"1h": "0.20"}}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625", cacheWriteDetails: {"1h": "1.00"}}}]}` {
 		t.Errorf("haiku price: %s", got)
 	}
-	if got := or.Models[1].Model + " " + or.Models[1].Rate.RatesYAML(); got != `google/gemini-4-neon {input: "3.00", output: "15.00", cacheRead: "0.15", cacheWrite: "0.0833"}` {
+	if got := or.Models[1].Model + " " + or.Models[1].Price.YAML(); got != `google/gemini-4-neon {rates: {input: "3.00", output: "15.00", cacheRead: "0.15"}}` {
 		t.Errorf("neon price: %s", got)
 	}
 	model := func(name string) Model {

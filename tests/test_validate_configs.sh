@@ -179,6 +179,12 @@ P
 local_variant ollama --provider ollama --ollama-url http://host.docker.internal:11434
 local_variant direct --provider direct --openai-key sk-test --anthropic-key sk-ant-test
 local_variant copilot --provider copilot --copilot-token "$FAKE_GH_TOKEN"
+# Price catalog (internal/models/catalog.go), keyed by provider and model: the default pools
+# carry a model priced by prompt length, and Anthropic publishes a 1h cache-write rate. Both
+# keys must be in the files the image accepted above.
+grep -q 'tiers: \[{contextOver: ' "$WORK/home-copilot/.convergence/agentgateway.yaml" || fail "copilot price catalog has no prompt-length tier"
+grep -q 'tiers: \[{contextOver: ' "$WORK/home-direct/.convergence/agentgateway.yaml" || fail "direct price catalog has no prompt-length tier"
+grep -q 'cacheWriteDetails: {"1h": ' "$WORK/home-direct/.convergence/agentgateway.yaml" || fail "direct price catalog has no 1h cache-write rate"
 local_variant fail-open --provider ollama --ollama-url http://host.docker.internal:11434 --fail-open
 local_variant otel --provider ollama --ollama-url http://host.docker.internal:11434 --otel-endpoint collector:4317 --otel-sample 0.5
 local_variant otel-http --provider ollama --ollama-url http://host.docker.internal:11434 --otel-endpoint collector:4318 --otel-protocol http
@@ -230,6 +236,8 @@ passthrough:
 Y
 CLAUDE_LF_TOKEN=lf CLAUDE_JEEFY_TOKEN=jeefy "$BIN" init --yes --engine "$ENGINE" --provider copilot --copilot-token "$FAKE_GH_TOKEN" >/dev/null
 grep -q 'anthropic-beta' "$HOME/.convergence/agentgateway.yaml" || fail "oauth passthrough not rendered"
+# a subscription token is billed by its plan: no per-token price is rendered for it
+if grep -q '"claude-sonnet-4-5": {rates' "$HOME/.convergence/agentgateway.yaml"; then fail "subscription passthrough got a per-token rate"; fi
 validate local/claude-oauth "$HOME/.convergence/agentgateway.yaml"
 cp "$HOME/.convergence/models.yaml" "$WORK/claude-models.yaml"
 # image models through the native Copilot provider
@@ -292,11 +300,13 @@ P
 }
 
 k8s_variant copilot --provider copilot --copilot-token "$FAKE_GH_TOKEN"
+grep -q 'tiers: \[{contextOver: ' "$WORK/k8s-copilot-config.yaml" || fail "k8s copilot price catalog has no prompt-length tier"
 k8s_variant direct --provider direct --openai-key sk-test
 k8s_variant fail-open --provider direct --openai-key sk-test --fail-open
 k8s_variant otel --provider direct --openai-key sk-test --otel-endpoint collector:4317
 k8s_variant system-prompt --provider direct --openai-key sk-test --system-prompt --system-prompt-file "$WORK/extra-prompt.txt"
 k8s_variant claude-oauth --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/claude-models.yaml"
+if grep -q '"claude-sonnet-4-5": {rates' "$WORK/k8s-claude-oauth-config.yaml"; then fail "k8s subscription passthrough got a per-token rate"; fi
 k8s_variant images --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/images-models.yaml"
 k8s_variant pinball-models --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/pinball-models.yaml" --request-log-postgres
 k8s_variant failover-base --provider copilot --copilot-token "$FAKE_GH_TOKEN" --models-file "$WORK/failover-base-models.yaml" --system-prompt

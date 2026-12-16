@@ -8,8 +8,8 @@ config:
         providers:
           anthropic:
             models:
-              "claude-opus-5-5": {rates: {input: "15.00", output: "75.00", cacheRead: "1.50", cacheWrite: "18.75"}}
-              "claude-sonnet-5-5": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30", cacheWrite: "3.75"}}
+              "claude-opus-5-5": {rates: {input: "4.00", output: "20.00", cacheRead: "0.20", cacheWrite: "5.00", cacheWriteDetails: {"1h": "8.00"}}}
+              "claude-sonnet-5-5": {rates: {input: "2.00", output: "10.00", cacheRead: "0.10", cacheWrite: "2.50", cacheWriteDetails: {"1h": "4.00"}}}
 frontendPolicies:
   accessLog:
     add:
@@ -107,6 +107,13 @@ llm:
   # with copilot_cache_control (preserving any client breakpoint, defaulting to
   # ephemeral), and demote mid-conversation system/developer messages to user role
   # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # A demoted message keeps its client breakpoint. When no message carries one, a
+  # continuing or agentic request (an assistant or tool message, or a tool list)
+  # also gets a default breakpoint on its last message if that is a user, tool,
+  # system or developer message with content: once any breakpoint is present,
+  # Copilot caches the conversation only up to the last one. Copilot keeps only
+  # the first four breakpoints of a request, so the first-message default is
+  # skipped when the client already sends four.
   # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
   # short utility calls do not burn reasoning tokens.
   models:

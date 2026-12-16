@@ -15,19 +15,17 @@ config:
         providers:
           copilot:
             models:
-              "claude-haiku-5.5": {rates: {input: "1.00", output: "5.00", cacheRead: "0.10", cacheWrite: "1.25"}}
-              "claude-opus-5.5": {rates: {input: "15.00", output: "75.00", cacheRead: "1.50", cacheWrite: "18.75"}}
-              "claude-sonnet-5.5": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30", cacheWrite: "3.75"}}
-              "gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30"}}
+              "claude-haiku-5.5": {rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125"}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625"}}]}
+              "claude-opus-5.5": {rates: {input: "4.00", output: "20.00", cacheRead: "0.20", cacheWrite: "5.00"}}
+              "claude-sonnet-5.5": {rates: {input: "2.00", output: "10.00", cacheRead: "0.10", cacheWrite: "2.50"}}
+              "gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.15"}}
           ollama:
             models:
               "qwen4-35b-a3b": {rates: {input: "0", output: "0"}}
           openrouter:
             models:
-              "anthropic/claude-haiku-5.5": {rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125"}}
-              "anthropic/claude-opus-5.5": {rates: {input: "4.00", output: "20.00", cacheRead: "0.20", cacheWrite: "5.00"}}
-              "anthropic/claude-sonnet-5.5": {rates: {input: "2.00", output: "10.00", cacheRead: "0.10", cacheWrite: "2.50"}}
-              "google/gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.15", cacheWrite: "0.0833"}}
+              "anthropic/claude-haiku-5.5": {rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125", cacheWriteDetails: {"1h": "0.20"}}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625", cacheWriteDetails: {"1h": "1.00"}}}]}
+              "anthropic/claude-sonnet-5.5": {rates: {input: "2.00", output: "10.00", cacheRead: "0.10", cacheWrite: "2.50", cacheWriteDetails: {"1h": "4.00"}}}
 frontendPolicies:
   accessLog:
     add:
@@ -232,6 +230,13 @@ llm:
   # with copilot_cache_control (preserving any client breakpoint, defaulting to
   # ephemeral), and demote mid-conversation system/developer messages to user role
   # so upstream backends do not hoist them into the leading prefix and bust KV cache.
+  # A demoted message keeps its client breakpoint. When no message carries one, a
+  # continuing or agentic request (an assistant or tool message, or a tool list)
+  # also gets a default breakpoint on its last message if that is a user, tool,
+  # system or developer message with content: once any breakpoint is present,
+  # Copilot caches the conversation only up to the last one. Copilot keeps only
+  # the first four breakpoints of a request, so the first-message default is
+  # skipped when the client already sends four.
   # Light-tier pinball models also clamp reasoning and output tokens (4096 max) so
   # short utility calls do not burn reasoning tokens.
   models:
@@ -241,7 +246,7 @@ llm:
       params: {model: claude-haiku-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
         reasoning_effort: 'default(extauthz.reasoning_effort, "") != "" ? extauthz.reasoning_effort : (has(llmRequest.reasoning_effort) ? "low" : llmRequest.reasoning_effort)'
         max_completion_tokens: 'has(llmRequest.max_completion_tokens) && llmRequest.max_completion_tokens > 4096 ? 4096 : llmRequest.max_completion_tokens'
         max_tokens: 'has(llmRequest.max_tokens) && llmRequest.max_tokens > 4096 ? 4096 : llmRequest.max_tokens'
@@ -250,7 +255,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -262,14 +267,14 @@ llm:
       params: {model: claude-sonnet-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
         reasoning_effort: 'extauthz.reasoning_effort'
       health:
         unhealthyExpression: 'default(response.code, 0) == 0 || response.code in [401, 402, 403, 408, 429, 500, 502, 503, 504, 529]'
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -281,11 +286,11 @@ llm:
       params: {model: claude-opus-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
         reasoning_effort: 'extauthz.reasoning_effort'
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -297,14 +302,14 @@ llm:
       params: {model: gemini-4-neon}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
         reasoning_effort: 'extauthz.reasoning_effort'
       health:
         unhealthyExpression: 'default(response.code, 0) == 0 || response.code in [401, 402, 403, 408, 429, 500, 502, 503, 504, 529]'
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -319,38 +324,38 @@ llm:
       params: {model: claude-haiku-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
     - name: opt-claude-sonnet-5.5
       provider: {reference: copilot-completions}
       params: {model: claude-sonnet-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
     - name: opt-claude-opus-5.5
       provider: {reference: copilot-completions}
       params: {model: claude-opus-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
     - name: opt-gemini-4-neon
       provider: {reference: copilot-completions}
       params: {model: gemini-4-neon}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
     - name: failover/claude-haiku-5.5/0
       visibility: internal
       provider: {reference: copilot-completions}
       params: {model: claude-haiku-5.5}
       finalTransformation:
         messages: |-
-          llmRequest.messages.map(m, m == llmRequest.messages[0] ? (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "system", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n"), "copilot_cache_control": has(m.copilot_cache_control) ? m.copilot_cache_control : {"type": "ephemeral"}} : m) : (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")} : m))
+          llmRequest.messages.with(ms, size(ms) == 0 ? ms : ms[0].with(first, ms[size(ms) - 1].with(last, size(ms.filter(x, has(x.copilot_cache_control))).with(marks, (marks == 0 && last.role in ["user", "tool", "system", "developer"] && has(last.content) && (type(last.content) == string ? last.content != "" : type(last.content) == list && size(last.content) > 0) && (ms.exists(x, x.role in ["assistant", "tool"]) || (has(llmRequest.tools) && llmRequest.tools.with(t, type(t) == list && size(t) > 0))) && size(ms.filter(x, x == first || x == last)) <= 4).with(tail, ms.map(m, (m.role in ["system", "developer"] && has(m.content) && m.content != null ? {"role": m == first ? "system" : "user", "content": type(m.content) == string ? m.content : m.content.filter(p, has(p.text)).map(p, p.text).join("\n\n")}.merge(has(m.copilot_cache_control) ? {"copilot_cache_control": m.copilot_cache_control} : (m == first && marks < 4 ? {"copilot_cache_control": {"type": "ephemeral"}} : {})) : m).with(n, tail && m == last ? n.merge({"copilot_cache_control": {"type": "ephemeral"}}) : n)))))))
       health:
         unhealthyExpression: 'default(response.code, 0) == 0 || response.code in [401, 402, 403, 408, 429, 500, 502, 503, 504, 529]'
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -363,7 +368,7 @@ llm:
         cache_control: '!has(llmRequest.messages) || toJson(llmRequest).contains("\"cache_control\":") ? llmRequest.cache_control : {"type": "ephemeral"}'
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -382,7 +387,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -403,7 +408,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -418,7 +423,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -435,7 +440,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -452,7 +457,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -469,7 +474,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -484,7 +489,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-
@@ -501,7 +506,7 @@ llm:
         eviction: {duration: 30s}
       transformation:
         messages: |-
-          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? [{"role": "system", "content": "Be brief."}] + llmRequest.messages : llmRequest.messages
+          default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/chat/") ? "Be brief.".with(p, llmRequest.messages.with(ms, size(ms) == 0 ? [{"role": "system", "content": p}] + ms : ms[0].with(f, has(f.role) && f.role in ["system", "developer"] && has(f.content) && (type(f.content) == string || type(f.content) == list) ? ms.map(m, m == f ? m.merge({"content": type(m.content) == string ? (m.content == "" ? p : p + "\n\n" + m.content) : [{"type": "text", "text": p}] + m.content}) : m) : [{"role": "system", "content": p}] + ms))) : llmRequest.messages
         system: |-
           default(request.headers["x-agw-caller"], "") != "eval-replay-judge" && request.path.startsWith("/v1/messages") ? [{"type": "text", "text": "Be brief."}] + (has(llmRequest.system) && llmRequest.system != null ? (type(llmRequest.system) == string ? (llmRequest.system == "" ? [] : [{"type": "text", "text": llmRequest.system}]) : llmRequest.system) : []) : llmRequest.system
         instructions: |-

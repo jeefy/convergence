@@ -67,7 +67,14 @@ func PrintAssessment(w io.Writer, a *Assessment, coachAdvice string) error {
 				fmt.Fprintf(&b, "    %-12s $%.4f (%d of %d rows priced)\n", p+":", c.CostByProvider[p], c.PricedRowsByProvider[p], a.Providers[p])
 			}
 		}
-		fmt.Fprintf(&b, "  Same tokens on %s: $%.4f, savings: $%.4f\n", c.ReferenceModel, c.ReferenceCost, c.Savings)
+		fmt.Fprintf(&b, "  Same tokens on %s/%s: $%.4f, savings: $%.4f\n", c.ReferenceProvider, c.ReferenceModel, c.ReferenceCost, c.Savings)
+		if c.SubscriptionRows > 0 {
+			fmt.Fprintf(&b, "  Subscription passthrough rows: %d (no per-token price, not in the total", c.SubscriptionRows)
+			if c.SubscriptionListCost > 0 {
+				fmt.Fprintf(&b, "; list-price equivalent $%.4f", c.SubscriptionListCost)
+			}
+			b.WriteString(")\n")
+		}
 		if bs := c.Budget; bs != nil {
 			fmt.Fprintf(&b, "  Budget:      $%.2f used %.1f%%", bs.BudgetUSD, bs.UsedPct)
 			if bs.Crossed > 0 {

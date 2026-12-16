@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeefy/convergence/internal/config"
 	"github.com/jeefy/convergence/internal/prompts"
+	"github.com/jeefy/convergence/internal/templates"
 	"gopkg.in/yaml.v3"
 )
 
@@ -585,12 +586,12 @@ func TestModelsFilePassthroughEndpoint(t *testing.T) {
 		"- name: opt-gemini-4-neon",
 		`when: 'default(extauthz.model, "") == "gemini-4-neon"', model: pinball-gemini-4-neon`,
 		`modelCatalog:`,
-		`"gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.30"}}`,
-		`"claude-haiku-5.5": {rates: {input: "1.00", output: "5.00", cacheRead: "0.10", cacheWrite: "1.25"}}`,
-		`m == llmRequest.messages[0]`,
+		`"gemini-4-neon": {rates: {input: "3.00", output: "15.00", cacheRead: "0.15"}}`,
+		`"claude-haiku-5.5": {rates: {input: "0.10", output: "0.50", cacheRead: "0.01", cacheWrite: "0.125"}, tiers: [{contextOver: 100000, rates: {input: "0.50", output: "2.50", cacheRead: "0.05", cacheWrite: "0.625"}}]}`,
+		`ms[0].with(first, `,
 		`has(m.copilot_cache_control)`,
 		`{"type": "ephemeral"}`,
-		`{"role": "user", "content":`,
+		`{"role": m == first ? "system" : "user", "content":`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
@@ -971,11 +972,35 @@ func TestCopilotSystemTextNormalised(t *testing.T) {
 	}
 	for _, m := range parsed.LLM.Models {
 		expr := m.FinalTransformation["messages"]
-		for _, want := range []string{`m == llmRequest.messages[0]`, `m.role in ["system", "developer"]`, `{"type": "ephemeral"}`, `{"role": "user", "content":`, `.join("\n\n")`} {
+		for _, want := range []string{`m.role in ["system", "developer"]`, `{"type": "ephemeral"}`, `{"role": m == first ? "system" : "user", "content":`, `.join("\n\n")`, `tail && m == last`} {
 			if !strings.Contains(expr, want) {
 				t.Errorf("model %s: missing %q in system text normalisation: %q", m.Name, want, expr)
 			}
 		}
+	}
+	// The local stack renders the expression from its own template copy: the two must not drift.
+	lc := config.DefaultConfig()
+	lc.Provider = config.ProviderCopilot
+	lc.StandinSalt = "salt-0123456789abcdef"
+	lc.CopilotToken = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dir := t.TempDir()
+	if err := templates.RenderAssets(lc, dir); err != nil {
+		t.Fatalf("local render: %v", err)
+	}
+	lb, err := os.ReadFile(filepath.Join(dir, "agentgateway.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := parsed
+	local.LLM.Models = nil
+	if err := yaml.Unmarshal(lb, &local); err != nil {
+		t.Fatalf("local agentgateway config is not YAML: %v", err)
+	}
+	if len(local.LLM.Models) == 0 {
+		t.Fatalf("no models in the local config:\n%s", lb)
+	}
+	if l, k := local.LLM.Models[0].FinalTransformation["messages"], parsed.LLM.Models[0].FinalTransformation["messages"]; l != k {
+		t.Errorf("Copilot messages expression differs between the local and Kubernetes templates:\nlocal: %s\nk8s:   %s", l, k)
 	}
 	// Non-Copilot models must not rewrite messages (light tier still clamps output tokens).
 	var directParsed struct {

@@ -16,6 +16,12 @@ Copilot is reached through its chat completions API. For requests to Copilot mod
 
 Light-tier Pinball models (`light` and `auto` requests scored into `light`) clamp output and reasoning tokens at the gateway: OpenAI/Copilot/Ollama routes cap `max_tokens` and `max_completion_tokens` at `4096` and cap any client-supplied `reasoning_effort` to `low` (when `normalize_reasoning_effort: true`, Pinball's word takes precedence); Anthropic direct routes cap `max_tokens` at `4096` and `thinking.budget_tokens` at `1024`; OpenRouter routes, which can receive either request shape, apply both sets of caps. Failover steps of a light-tier model get the clamp for their own family. Standard and heavy tiers are left unclamped.
 
+### Copilot cache breakpoints
+
+The leading default above covers the system message. For the conversation after it, Copilot's Claude models cache automatically only while a request carries no cache breakpoint; once one is present, they cache up to the last breakpoint. So when no message carries `copilot_cache_control`, the gateway also adds `{"type": "ephemeral"}` to the last message of a continuing or agentic request (one with an `assistant` or `tool` message, or a non-empty `tools` list) if that message is a `user`, `tool`, `system` or `developer` message with content. A one-shot request without tools gets no tail breakpoint.
+
+Client breakpoints are passed through as sent, also on demoted messages, and switch the tail default off. Copilot keeps the first four breakpoints of a request, so the leading default is skipped when the client already sends four. Anthropic Messages and Responses requests to Copilot models are converted to chat completions before this step (client `cache_control` blocks do not survive the conversion) and get the same defaults.
+
 ## Model routing
 
 Pinball scores each request into a tier (`light`, `standard`, `heavy`). Convergence maps each tier to one pinball model, and each pinball model to an upstream model for your provider. `convergence models` shows the active mapping:
@@ -171,7 +177,7 @@ passthrough:
   claude-jeefy-sonnet: {provider: anthropic, model: claude-sonnet-4-5, api_key_env: CLAUDE_JEEFY_TOKEN, auth: oauth}
 ```
 
-`auth: oauth` requires `provider: anthropic` and `api_key_env`. If you set `base_url`, include `/v1` (agentgateway appends `/messages`). Passthrough names may contain only letters, digits and `. _ : / -`. Omit `auth` to use a plain Anthropic API key from `api_key_env` (`x-api-key`). Run Claude Code with `ANTHROPIC_MODEL=claude-lf-sonnet`. Whether Anthropic permits subscription tokens through a gateway is governed by their terms; check them first.
+`auth: oauth` requires `provider: anthropic` and `api_key_env`. If you set `base_url`, include `/v1` (agentgateway appends `/messages`). Passthrough names may contain only letters, digits and `. _ : / -`. Omit `auth` to use a plain Anthropic API key from `api_key_env` (`x-api-key`). Run Claude Code with `ANTHROPIC_MODEL=claude-lf-sonnet`. Whether Anthropic permits subscription tokens through a gateway is governed by their terms; check them first. No per-token price is rendered for an `auth: oauth` entry: `insights` reports its requests apart from priced spend (see [Prices](insights.md#prices)).
 
 **OpenRouter models.** The `openrouter` family serves a model through [OpenRouter](https://openrouter.ai) with any stack provider, locally and on clusters. Use `openrouter:<vendor>/<model>` in a tier mapping, or `provider: openrouter` in `pinball.models`, `passthrough` and failover steps. Only the first colon separates the family, so suffixes such as `:free` stay part of the model id. As with every family prefix, the model after it is trimmed, and an empty one (`openrouter:` alone) is an error.
 
@@ -184,7 +190,7 @@ passthrough:
 
 The key comes from `OPENROUTER_API_KEY`, or from the variable an entry names in `api_key_env`. Locally it lives in `.env`; on a cluster it lives in the passthrough Secret (see [Failover](operations.md#failover)). `base_url` selects another OpenRouter-compatible endpoint and must include the version path, as in `https://openrouter.ai/api/v1`. An entry with `base_url` and no `api_key_env` still reads `OPENROUTER_API_KEY`. An `auth: oauth` passthrough cannot use `api_key_env: OPENROUTER_API_KEY`: the shared OpenRouter provider reads that variable, so the subscription token would go to OpenRouter.
 
-OpenRouter receives the client's own request format: Messages stays Messages, and chat completions stay chat completions. It gets no Copilot transforms and no `normalize_reasoning_effort`. For `anthropic/*` models the gateway adds a top-level `cache_control: {"type": "ephemeral"}` to Messages and chat completions requests (OpenRouter's automatic prompt caching), but only when the request carries no `cache_control` anywhere, so client breakpoints are kept as sent. Responses (`/v1/responses`) requests get no default. Other vendors get no default; Gemini needs explicit breakpoints in message content. For `insights`, the gateway's model catalog prices `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5` and `google/gemini-4-neon` at OpenRouter's list prices.
+OpenRouter receives the client's own request format: Messages stays Messages, and chat completions stay chat completions. It gets no Copilot transforms and no `normalize_reasoning_effort`. For `anthropic/*` models the gateway adds a top-level `cache_control: {"type": "ephemeral"}` to Messages and chat completions requests (OpenRouter's automatic prompt caching), but only when the request carries no `cache_control` anywhere, so client breakpoints are kept as sent. Responses (`/v1/responses`) requests get no default. Other vendors get no default; Gemini needs explicit breakpoints in message content. For `insights`, the price table has OpenRouter's published rates for `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5` and `google/gemini-4-neon`; any other OpenRouter model is unpriced (see [Prices](insights.md#prices)).
 
 ### Failover chains (`failover:`)
 
@@ -235,7 +241,7 @@ failover:
   - Anthropic Messages requests (Claude Code) are translated to chat completions and posted to `/v1/chat/completions` on an OpenAI-compatible server such as llama-server.
   - `base_url` works with or without `/v1`. Without a path the step posts to `/v1/chat/completions`; with a path, to `<path>/chat/completions`.
   - `ollama` in tiers and passthrough is unchanged.
-- **API keys.** Steps read keys the same way other entries do (`OPENROUTER_API_KEY`, `api_key_env`). A key used only by a step is still required, and its provider and price rows are still rendered. See [Failover](operations.md#failover) for `.env`, the cluster Secret and the install check.
+- **API keys.** Steps read keys the same way other entries do (`OPENROUTER_API_KEY`, `api_key_env`). A key used only by a step is still required, and its provider is still rendered. Its price row follows the passthrough rules: a non-Ollama step with its own `base_url` gets none (see [Prices](insights.md#prices)). See [Failover](operations.md#failover) for `.env`, the cluster Secret and the install check.
 - **Generated names.** A chained name (`pinball-<key>` or the passthrough name, `<chained>` below) becomes a virtual model over the internal models `failover/<chained>/0` (the primary) to `failover/<chained>/3`, for example `failover/pinball-claude-haiku-5.5/0`. With `prompt_tokens`, it is a size guard over `failover/<chained>/all` and one `failover/<chained>/over-<N>` group per limit `N`; requests over a limit that leaves only the primary go straight to `failover/<chained>/0`. Passthrough, `pinball.models` and `images` names may not start with `failover/`.
 
 `convergence models` prints the chains after the tier table:
