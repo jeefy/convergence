@@ -3,8 +3,12 @@ package insights
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"math"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,21 +18,23 @@ func f64(v float64) *float64 { return &v }
 
 func init() {
 	now := time.Now().Add(-time.Minute)
-	row := func(id, tier string, in, out int64, cost *float64) mockRow {
+	row := func(id, attrs string, in, out int64, cost *float64) mockRow {
 		return mockRow{
 			id: id, startedAt: now, completedAt: now, httpStatus: 200,
 			inTokens: in, outTokens: out, totTokens: in + out, cost: cost,
-			attributesJSON: []byte(`{"pinball.tier":"` + tier + `"}`),
+			attributesJSON: []byte(attrs),
 		}
 	}
 	sql.Register("mock_pg_cost", &mockDriver{rows: []mockRow{
-		row("a", "light", 1_000_000, 0, f64(1)),
-		row("b", "heavy", 0, 1_000_000, f64(60)),
-		row("c", "heavy", 500, 500, nil), // unpriced: NULL cost
+		row("a", `{"pinball.tier":"light"}`, 1_000_000, 0, f64(0.5)),
+		row("b", `{"pinball.tier":"heavy"}`, 0, 1_000_000, f64(20)),
+		row("c", `{"pinball.tier":"heavy"}`, 500, 500, nil), // unpriced: NULL cost
+		// Served by a subscription passthrough: the gateway logged the list price.
+		row("d", `{"agw.ai.original_model":"claude-max-opus"}`, 2_000_000, 1_000_000, f64(28)),
 	}})
 }
 
-func costFixture(t *testing.T) *CostSummary {
+func costRecords(t *testing.T) []RequestRecord {
 	t.Helper()
 	db, err := sql.Open("mock_pg_cost", "")
 	if err != nil {
@@ -39,7 +45,12 @@ func costFixture(t *testing.T) *CostSummary {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := ComputeCost(recs, "claude-opus-5.5")
+	return recs
+}
+
+func costFixture(t *testing.T) *CostSummary {
+	t.Helper()
+	c, err := ComputeCost(costRecords(t), "copilot/claude-opus-5.5", map[string]bool{"claude-max-opus": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,33 +59,119 @@ func costFixture(t *testing.T) *CostSummary {
 
 func TestComputeCostPricedAndUnpriced(t *testing.T) {
 	c := costFixture(t)
-	if c.PricedRows != 2 || c.TotalRows != 3 {
-		t.Fatalf("coverage = %d of %d, want 2 of 3", c.PricedRows, c.TotalRows)
+	if c.PricedRows != 2 || c.TotalRows != 4 {
+		t.Fatalf("coverage = %d of %d, want 2 of 4", c.PricedRows, c.TotalRows)
 	}
-	if c.TotalCost != 61 || c.CostByTier["light"] != 1 || c.CostByTier["heavy"] != 60 {
+	if c.TotalCost != 20.5 || c.CostByTier["light"] != 0.5 || c.CostByTier["heavy"] != 20 || len(c.CostByTier) != 2 {
 		t.Fatalf("unexpected costs: %+v", c)
 	}
-	// opus-5.5 is $15 in / $75 out per 1M: 15 + 75 = 90 for the two priced rows.
-	if math.Abs(c.ReferenceCost-90) > 1e-9 || math.Abs(c.Savings-29) > 1e-9 {
-		t.Fatalf("reference=%v savings=%v, want 90 and 29", c.ReferenceCost, c.Savings)
+	// Copilot's opus-5.5 is $4 in / $20 out per 1M: 4 + 20 = 24 for the two priced rows.
+	if math.Abs(c.ReferenceCost-24) > 1e-9 || math.Abs(c.Savings-3.5) > 1e-9 {
+		t.Fatalf("reference=%v savings=%v, want 24 and 3.5", c.ReferenceCost, c.Savings)
+	}
+	if c.ReferenceProvider != "copilot" || c.ReferenceModel != "claude-opus-5.5" {
+		t.Fatalf("reference = %s/%s", c.ReferenceProvider, c.ReferenceModel)
+	}
+	// The subscription row has no per-token price: counted and labeled, never part of the priced figures.
+	if c.SubscriptionRows != 1 || c.SubscriptionListCost != 28 {
+		t.Fatalf("subscription = %d rows, %v", c.SubscriptionRows, c.SubscriptionListCost)
 	}
 }
 
-func TestComputeCostUnknownReference(t *testing.T) {
-	if _, err := ComputeCost(nil, "nope"); err == nil {
-		t.Fatal("expected error for unknown reference model")
+func TestComputeCostWithoutSubscriptionPassthrough(t *testing.T) {
+	c, err := ComputeCost(costRecords(t), "copilot/claude-opus-5.5", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, model := range []string{
-		"gemini-4-neon",
-		"claude-fable-5.2",
-		"claude-fable-5-2",
-		"claude-haiku-5-5",
-		"claude-sonnet-5-5",
-		"claude-opus-5-5",
+	if c.PricedRows != 3 || c.TotalCost != 48.5 || c.CostByTier["unrouted"] != 28 || c.SubscriptionRows != 0 || c.SubscriptionListCost != 0 {
+		t.Fatalf("unexpected summary: %+v", c)
+	}
+}
+
+func TestLookupReference(t *testing.T) {
+	for ref, want := range map[string]string{
+		"copilot/claude-opus-5.5":   "copilot/claude-opus-5.5",
+		"anthropic/claude-opus-5-5": "anthropic/claude-opus-5-5",
+		"copilot/claude-sonnet-5":   "copilot/claude-sonnet-5",
+		"anthropic/claude-sonnet-5": "anthropic/claude-sonnet-5",
+		// A bare model resolves when exactly one provider prices it.
+		"claude-opus-5.5":  "copilot/claude-opus-5.5",
+		"claude-fable-5-2": "anthropic/claude-fable-5-2",
+		"gemini-4-neon":    "copilot/gemini-4-neon",
+		"claude-opus-5":    "anthropic/claude-opus-5",
 	} {
-		if _, err := ComputeCost(nil, model); err != nil {
-			t.Fatalf("%s missing from DefaultPrices: %v", model, err)
+		provider, model, p, err := LookupReference(ref)
+		if err != nil || provider+"/"+model != want || p.Input <= 0 || p.Output <= 0 {
+			t.Errorf("LookupReference(%q) = %s/%s %+v, %v; want %s", ref, provider, model, p, err, want)
 		}
+	}
+	for ref, wantErr := range map[string]string{
+		"nope":         "no published price",
+		"copilot/nope": "no published price",
+		// A pair without a price never takes another provider's rate.
+		"anthropic/claude-opus-5.5": "no published price",
+		"copilot/claude-opus-5-5":   "no published price",
+		"copilot/claude-opus-5":     "no published price",
+		"ollama/qwen2.5-coder:7b":   "no published price",
+		// Priced by two providers: the caller has to say which one.
+		"claude-sonnet-5": "pass anthropic/claude-sonnet-5 or copilot/claude-sonnet-5",
+	} {
+		if _, _, _, err := LookupReference(ref); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("LookupReference(%q) error = %v, want %q", ref, err, wantErr)
+		}
+	}
+	if _, err := ComputeCost(nil, "nope", nil); err == nil {
+		t.Error("expected error for unknown reference model")
+	}
+}
+
+func TestReferenceCostUsesPromptLengthTier(t *testing.T) {
+	recs := []RequestRecord{
+		{InputTokens: 100_000, OutputTokens: 1_000_000, Priced: true}, // at the threshold: base rates
+		{InputTokens: 100_001, OutputTokens: 1_000_000, Priced: true}, // over it: the whole request at the tier
+	}
+	for ref, want := range map[string]float64{
+		"copilot/claude-haiku-5.5":   0.01 + 0.50 + 0.0500005 + 2.50,
+		"anthropic/claude-haiku-5-5": 0.01 + 0.50 + 0.0500005 + 2.50,
+		"copilot/claude-sonnet-5.5":  (200_001*2 + 2_000_000*10) / 1e6,
+	} {
+		c, err := ComputeCost(recs, ref, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(c.ReferenceCost-want) > 1e-9 {
+			t.Errorf("%s: reference cost %v, want %v", ref, c.ReferenceCost, want)
+		}
+	}
+}
+
+// priceTableDigest is the SHA-256 of the canonical text of the price table:
+// one line per provider/model, sorted, as "provider/model input output" plus
+// " >contextOver input output" per tier, numbers with up to six decimals and
+// no trailing zeros. Pinball pins the same value for PROVIDER_PRICES
+// (tests/test_optimize_prices.py in jeefy/pinball), which is how the two
+// tables are kept in sync without either test suite reaching the network.
+// When a price changes, change both tables and both digests.
+const priceTableDigest = "48b6dc2d3bf757e1cfcc20e2121aab2b32bfdf30951a65a5093f58bc9c974339"
+
+func TestPriceTableDigest(t *testing.T) {
+	num := func(v float64) string {
+		return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(v, 'f', 6, 64), "0"), ".")
+	}
+	var lines []string
+	for provider, byModel := range DefaultPrices {
+		for model, p := range byModel {
+			line := fmt.Sprintf("%s/%s %s %s", provider, model, num(p.Input), num(p.Output))
+			for _, tier := range p.Tiers {
+				line += fmt.Sprintf(" >%d %s %s", tier.ContextOver, num(tier.Input), num(tier.Output))
+			}
+			lines = append(lines, line)
+		}
+	}
+	sort.Strings(lines)
+	text := strings.Join(lines, "\n") + "\n"
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != priceTableDigest {
+		t.Errorf("price table digest = %s, want %s\nUpdate Pinball's PROVIDER_PRICES and both pinned digests together. Canonical table:\n%s", got, priceTableDigest, text)
 	}
 }
 
@@ -84,7 +181,12 @@ func TestCostPrintAndJSONGolden(t *testing.T) {
 	if err := PrintAssessment(&b, &a, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"2 of 3 rows priced", "Total:       $61.0000", "claude-opus-5.5: $90.0000, savings: $29.0000"} {
+	for _, want := range []string{
+		"2 of 4 rows priced",
+		"Total:       $20.5000",
+		"Same tokens on copilot/claude-opus-5.5: $24.0000, savings: $3.5000",
+		"Subscription passthrough rows: 1 (no per-token price, not in the total; list-price equivalent $28.0000)",
+	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("text output missing %q:\n%s", want, b.String())
 		}
@@ -94,19 +196,33 @@ func TestCostPrintAndJSONGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden := `  "cost": {
-    "total_cost": 61,
+    "total_cost": 20.5,
     "cost_by_tier": {
-      "heavy": 60,
-      "light": 1
+      "heavy": 20,
+      "light": 0.5
     },
     "priced_rows": 2,
-    "total_rows": 3,
+    "total_rows": 4,
+    "reference_provider": "copilot",
     "reference_model": "claude-opus-5.5",
-    "reference_cost": 90,
-    "savings": 29
+    "reference_cost": 24,
+    "savings": 3.5,
+    "subscription_rows": 1,
+    "subscription_list_cost": 28
   },`
 	if !strings.Contains(b.String(), golden) {
 		t.Errorf("json cost block differs:\n%s", b.String())
+	}
+}
+
+func TestCostPrintSubscriptionWithoutLoggedCost(t *testing.T) {
+	a := Assessment{Window: "1d", Tiers: map[string]int{}, Cost: &CostSummary{CostByTier: map[string]float64{}, TotalRows: 2, SubscriptionRows: 2}}
+	var b bytes.Buffer
+	if err := PrintAssessment(&b, &a, ""); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Subscription passthrough rows: 2 (no per-token price, not in the total)\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("text output missing %q:\n%s", want, b.String())
 	}
 }
 

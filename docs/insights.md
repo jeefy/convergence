@@ -5,12 +5,28 @@
 `convergence insights` reads agentgateway's Postgres request log over a window (`--since 1d|7d|30d`, default `7d`) and reports:
 
 - request counts, input and output tokens, average latency, per-model breakdown and tier distribution;
-- estimated cost in total and per tier, and the estimated saving versus pricing the same tokens on one reference model (`--reference-model`, default the heavy-tier model). Prices come from Pinball's optimizer catalog, not from invoices; rows without a price are excluded and counted ("N of M rows priced");
+- estimated cost in total and per tier, and the estimated saving versus pricing the same tokens on one reference model (`--reference-model provider/model`, default Copilot's heavy-tier model; a bare model name works when only one provider prices it). Prices are published rates, not invoices (see [Prices](#prices)); rows without a price are excluded and counted ("N of M rows priced");
 - with `--budget-usd N`, the spend in the window as a share of `N` and the highest of the 50/75/90/100% marks reached (informational: nothing is blocked or rerouted). `--since month` covers the current calendar month, so a daily job can alert on the exit text or the `cost.budget` JSON field;
 - patterns worth a look: large prompts with tiny completions, heavy-tier picks for simple requests, rapid duplicate retries, high error rates;
 - with `--coach`, recommendations generated from those patterns through the gateway itself (`POST /v1/chat/completions`, model `auto`).
 
 It needs the request log enabled (`init --request-log-db`, or `cluster install --request-log-postgres` / `--request-log-db`), or a DSN via `--db-dsn`. `--json` prints the data.
+
+### Prices
+
+Rates are looked up by provider and model, never by model alone: the same model can have a different price on another provider. The table is `CatalogRates` in `internal/models/catalog.go`, in USD per million tokens, taken from:
+
+- GitHub Copilot (provider `copilot`): <https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing>, read 2026-12-16;
+- Anthropic API (provider `anthropic`): <https://platform.claude.com/docs/en/about-claude/pricing>, read 2026-12-16.
+
+The rendered agentgateway config carries the entries of the configured models as an inline `modelCatalog` (input, output, cache read, cache write and, for Anthropic, the 1h cache write). The gateway writes a `cost` per request to the request log, `insights` sums that column, and the reference model is priced from the same table.
+
+- Claude Haiku 5.5 is priced by prompt length on both providers: one price up to 100,000 prompt tokens (input including cache reads and writes) and a higher one above. Both are rendered and applied per request.
+- A pair without an entry (a model the provider's page does not list, another provider's model id, an `openai` model, a non-Ollama `base_url` endpoint) gets no rendered rate and never another provider's. agentgateway then uses its built-in catalog entry for that provider and model if it has one; otherwise the request has no cost and counts as unpriced.
+- Ollama models are rendered at 0.
+- A subscription passthrough (`auth: oauth` in `models.yaml`) is billed by its plan, not by the API price list, so no per-token price is rendered. `insights` lists its requests on their own line (`subscription_rows` in `--json`), with the list-price equivalent the gateway logged for them if there is one (`subscription_list_cost`), and keeps them out of the priced rows, the total, the per-tier figures, the budget and the savings line. It finds them through the `passthrough:` entries of `~/.convergence/models.yaml`; without that file they count like any other request.
+- Copilot figures are metered usage at the published per-token rates. The AI credits included in a plan are not subtracted.
+- The reference comparison uses input and output rates only. It applies no cache discount to the reference, so the savings line is too high for traffic that reads much of its prompt from cache.
 
 ## Request log and Pinball optimizer
 

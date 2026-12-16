@@ -67,11 +67,13 @@ or cluster install --request-log-postgres / --request-log-db), or pass --db-dsn.
 		assessment := insights.Analyze(records, insightsSince)
 		ref := insightsRefModel
 		if ref == "" {
-			if r, err := models.Resolve(config.ProviderCopilot, nil); err == nil {
-				ref = r.TierModel("heavy") // tier names are provider-independent
-			}
+			ref = defaultReference()
 		}
-		if assessment.Cost, err = insights.ComputeCost(records, ref); err != nil {
+		subscription, err := subscriptionPassthrough()
+		if err != nil {
+			return err
+		}
+		if assessment.Cost, err = insights.ComputeCost(records, ref, subscription); err != nil {
 			return err
 		}
 		assessment.Cost.Budget = insights.NewBudgetStatus(assessment.Cost.TotalCost, insightsBudgetUSD)
@@ -96,6 +98,34 @@ or cluster install --request-log-postgres / --request-log-db), or pass --db-dsn.
 		}
 		return insights.PrintAssessment(out, &assessment, coachAdvice)
 	},
+}
+
+// defaultReference is Copilot's heavy-tier model at Copilot's published rate
+// (tier names do not depend on the configured provider).
+func defaultReference() string {
+	r, err := models.Resolve(config.ProviderCopilot, nil)
+	if err != nil {
+		return ""
+	}
+	return models.UpstreamCopilot + "/" + r.TierModel("heavy")
+}
+
+// subscriptionPassthrough returns the model names of the local models.yaml
+// passthrough entries that use a subscription token (auth: oauth). They are
+// billed by their plan and have no per-token price, so insights reports their
+// rows apart from priced spend.
+func subscriptionPassthrough() (map[string]bool, error) {
+	passthrough, err := localPassthrough()
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, p := range passthrough {
+		if p.Auth == models.AuthOAuth {
+			names[p.Name] = true
+		}
+	}
+	return names, nil
 }
 
 func parseSince(s string) (time.Duration, error) {
@@ -126,6 +156,6 @@ func init() {
 	insightsCmd.Flags().BoolVar(&insightsJSON, "json", false, "Output insights in JSON format")
 	insightsCmd.Flags().StringVar(&insightsDBDSN, "db-dsn", "", "Postgres DSN of the request-log database (falls back to config request_log_db)")
 	insightsCmd.Flags().StringVar(&insightsGatewayURL, "gateway-url", "", "Convergence gateway URL for coaching generation (default: http://127.0.0.1:<port>)")
-	insightsCmd.Flags().StringVar(&insightsRefModel, "reference-model", "", "Model to price savings against (default: the heavy-tier model)")
+	insightsCmd.Flags().StringVar(&insightsRefModel, "reference-model", "", "Model to price savings against, as provider/model (default: Copilot's heavy-tier model); a bare model works when one provider prices it")
 	rootCmd.AddCommand(insightsCmd)
 }

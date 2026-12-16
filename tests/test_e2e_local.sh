@@ -161,6 +161,12 @@ MODELS
   echo "==> Validating rendered AgentGateway config"
   local envf=(); [ -f "$cfgdir/.env" ] && envf=(--env-file "$cfgdir/.env")
   "$engine" run --rm "${envf[@]}" -v "$cfgdir":/c:Z "$AGW_IMAGE" -f /c/agentgateway.yaml --validate-only
+  if [ -f "$cfgdir/models.yaml" ]; then
+    # price catalog, keyed by provider and model: a local Ollama model is free, a
+    # subscription token (auth: oauth) gets no per-token price
+    grep -q '"stub": {rates: {input: "0", output: "0"}}' "$cfgdir/agentgateway.yaml" || fail "ollama passthrough missing from the price catalog"
+    if grep -q '"claude-sonnet-4-5": {rates' "$cfgdir/agentgateway.yaml"; then fail "subscription passthrough got a per-token rate"; fi
+  fi
 
   echo "==> convergence start"
   "$BIN" start
