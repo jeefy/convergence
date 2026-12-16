@@ -32,7 +32,7 @@ type Images struct {
 var PinnedImages = Images{
 	AgentGateway: "cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695",
 	StandIn:      "ghcr.io/jeefy/stand-in:0.6.5@sha256:882275f9ca7e725768a5061e5bd5ffbabb6dbbff890e0dec1d85821858f8966c",
-	Pinball:      "ghcr.io/jeefy/pinball:0.9.0@sha256:bb34681df67585e10c7278d7a9b6691ce505ca4eac704385e69125427520c1b1",
+	Pinball:      "ghcr.io/jeefy/pinball:0.10.0@sha256:590c77c67292f6b61923120ef9d2d0a8d657dfc63cc37173724f9ba7fb82035c",
 	// v0.1.25 never existed on ghcr; v0.7.0 verified (entrypoint uses GH_TOKEN).
 	CopilotAPI: "ghcr.io/ericc-ch/copilot-api:v0.7.0@sha256:acf4f91931b78b7a4366e72447cfd170a3f3cf6388b9189b098c7236510fbb29",
 	// In-cluster request-log database (cluster install --request-log-postgres); uid 70 is the alpine postgres user.

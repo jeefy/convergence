@@ -536,11 +536,12 @@ assert r.get("max_tokens") == 16000, r
   wait_for "stand-in after restart" 30 curl -sf "http://127.0.0.1:$STANDIN/metrics"
 
   echo "==> models.yaml pinball keywords and context scoring reach Pinball"
-  printf 'pinball:\n  models:\n    extra-heavy: {tier: heavy, provider: ollama, model: stub, prompt_tokens: 200000}\n  heavy_keywords: [ursache]\n  light_keywords: []\n  scoring: {large_context_tokens: 60000}\n  wrapped_user_messages: [{prefix: "<skill>"}]\n' \
+  printf 'pinball:\n  models:\n    extra-heavy: {tier: heavy, provider: ollama, model: stub, prompt_tokens: 200000}\n  heavy_keywords: [ursache]\n  light_keywords: []\n  scoring: {large_context_tokens: 60000, heavy_min_output_tokens: 0}\n  wrapped_user_messages: [{prefix: "<skill>"}]\n' \
     >"$cfgdir/models.yaml"
   "$BIN" restart
   wait_for "pinball after models.yaml" 30 curl -sf "http://127.0.0.1:$PINBALL/metrics"
   grep -q 'large_context_tokens: 60000' "$cfgdir/pinball.yaml" || fail "scoring.large_context_tokens not rendered"
+  grep -q 'heavy_min_output_tokens: 0' "$cfgdir/pinball.yaml" || fail "scoring.heavy_min_output_tokens not rendered"
   grep -q 'heavy: \[claude-opus-5.5, extra-heavy\]' "$cfgdir/pinball.yaml" || fail "pinball.models not rendered in heavy tier"
   grep -q 'name: pinball-extra-heavy' "$cfgdir/agentgateway.yaml" || fail "pinball-extra-heavy route not rendered"
   python3 -c 'import json; print(json.dumps({"model":"auto","messages":[{"role":"user","content":"Ursache " + "a"*110000}]}))' \
@@ -557,12 +558,28 @@ assert r.get("max_tokens") == 16000, r
   pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
     -d '{"model":"auto","messages":[{"role":"user","content":"<skill> Was ist die Ursache?"}]}')"
   echo "$pr" | grep -q 'kw:ursache' && fail "wrapped user message was still scored: $pr"
+  # heavy_min_output_tokens: 0 turns the small-output-cap rule off: a heavy score with a small cap stays heavy.
+  pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
+    -d '{"model":"auto","max_tokens":1024,"reasoning_effort":"high","messages":[{"role":"user","content":"Was ist die Ursache?"}]}')"
+  echo "$pr" | grep -q '"tier":"heavy"' || fail "heavy_min_output_tokens: 0 did not keep a small-cap request on heavy: $pr"
+  echo "$pr" | grep -q 'output_cap' && fail "heavy_min_output_tokens: 0 still applied the output cap rule: $pr"
   rm "$cfgdir/models.yaml"
   "$BIN" restart
   wait_for "pinball after models.yaml removed" 30 curl -sf "http://127.0.0.1:$PINBALL/metrics"
   pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' \
     -d '{"model":"auto","messages":[{"role":"user","content":"please investigate this"}]}')"
   echo "$pr" | grep -q 'kw:investigate' || fail "default heavy_keywords not restored: $pr"
+  # Pinball's default small-output-cap rule: a heavy score with a cap under 4096 is served on standard.
+  local capreq='{"model":"auto","max_tokens":1024,"reasoning_effort":"high","messages":[{"role":"user","content":"please investigate the root cause and refactor the architecture"}]}'
+  pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' -d "$capreq")"
+  echo "$pr" | grep -q '"tier":"standard"' || fail "small output cap did not keep a heavy score on standard: $pr"
+  echo "$pr" | grep -q 'output_cap:standard' || fail "small output cap decision has no output_cap:standard reason: $pr"
+  curl -sf -D "$TEST_HOME/hdrs.txt" -m 30 "http://127.0.0.1:$GW/v1/chat/completions" -H 'Content-Type: application/json' -d "$capreq" >/dev/null \
+    || fail "auto request with a small output cap failed"
+  grep -qi '^x-pinball-tier: standard' "$TEST_HOME/hdrs.txt" || fail "gateway did not serve a small-cap heavy score on standard: $(cat "$TEST_HOME/hdrs.txt")"
+  grep -qi '^x-pinball-reason: .*output_cap:standard' "$TEST_HOME/hdrs.txt" || fail "x-pinball-reason has no output_cap:standard: $(cat "$TEST_HOME/hdrs.txt")"
+  pr="$(curl -sf -X POST "http://127.0.0.1:$PINBALL/check" -H 'Content-Type: application/json' -H 'x-pinball-min-tier: heavy' -d "$capreq")"
+  echo "$pr" | grep -q '"tier":"heavy"' || fail "x-pinball-min-tier: heavy did not override the small output cap rule: $pr"
 
   echo "==> failover: chains in models.yaml, OPENROUTER_API_KEY reaches the gateway"
   # fo-* primaries are the stub's status-NNN-* models, which answer HTTP NNN; every step reaches the

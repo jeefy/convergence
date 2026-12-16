@@ -99,10 +99,12 @@ pinball:
 ```yaml
 pinball:
   thresholds: {standard: 2, heavy: 4}
-  scoring: {tools: 0}   # keys: code, heavy_keyword, max_heavy_keywords, light_keyword, long_chars, long, very_long_chars, very_long, short_chars, short, tools, effort_high, effort_low, small_output_tokens, small_output, structured, large_context_tokens, large_context, very_large_context_tokens, very_large_context
+  scoring: {tools: 0}   # keys: code, heavy_keyword, max_heavy_keywords, light_keyword, long_chars, long, very_long_chars, very_long, short_chars, short, tools, effort_high, effort_low, small_output_tokens, small_output, structured, large_context_tokens, large_context, very_large_context_tokens, very_large_context, heavy_min_output_tokens
 ```
 
 `large_context_tokens` / `very_large_context_tokens` add `large_context` / `very_large_context` points once the estimated prompt reaches that size; unset, the signal is off. `very_large_context_tokens` needs a smaller `large_context_tokens`.
+
+`heavy_min_output_tokens` (Pinball's default `4096`) is not a score: a request whose output cap (`max_completion_tokens`, `max_output_tokens` or `max_tokens`) is below it is served on `standard` even when it scores `heavy`, because a reasoning-heavy model can spend a small cap on thinking and return an empty answer. The decision's reason then ends in `output_cap:standard`. `x-pinball-tier: heavy` and `x-pinball-min-tier: heavy` still reach `heavy`. `0` turns the rule off.
 
 `heavy_keywords` and `light_keywords` in the same block replace the keyword lists rendered into Pinball's config (by default Pinball's own lists, see `~/.convergence/pinball.yaml`). Keywords match whole words, case-insensitive, in user text. To add words, for example another language, copy the defaults and extend them; `[]` turns that signal off:
 
@@ -114,7 +116,7 @@ pinball:
 
 `wrapped_user_messages` lists user-role messages that are mostly client scaffolding (an injected skill file, say). Pinball scores only the text after the last `instruction_markers` hit, cut at `instruction_end`; with no marker the message is not scored, and it still counts toward prompt size. `prefix` is required. Unset, nothing is rendered.
 
-`sticky: {sessions, ttl_seconds}` keeps a conversation on its tier (as a floor) and model while it still fits, so a config reload cannot move it mid-session and drop the prompt cache. `sessions` (conversations remembered, LRU) is required and greater than 0, `ttl_seconds` defaults to 3600. State is per Pinball process: lost on restart, not shared between replicas. Supported by the pinned Pinball `0.9.0` image. Unset, nothing is rendered.
+`sticky: {sessions, ttl_seconds}` keeps a conversation on its tier (as a floor) and model while it still fits, so a config reload cannot move it mid-session and drop the prompt cache. `sessions` (conversations remembered, LRU) is required and greater than 0, `ttl_seconds` defaults to 3600. State is per Pinball process: lost on restart, not shared between replicas. Needs Pinball `0.9.0` or later. Unset, nothing is rendered.
 
 ```yaml
 pinball:
@@ -123,7 +125,7 @@ pinball:
     - {prefix: "<skill>", instruction_markers: ["Task:"], instruction_end: "</skill>"}
 ```
 
-`normalize_reasoning_effort: true` makes the gateway send Pinball's per-model `reasoning_effort` upstream. Pinball `0.9.0` answers a normalized word for the chosen model in its `/check` reply (for example Copilot rejects `none` and `minimal`, and haiku-4.5 rejects any value); the gateway copies it into the ext_authz metadata and every `pinball-*` model except OpenRouter ones sets `reasoning_effort` from it, next to the existing Copilot `messages` transformation. When Pinball sends none, the expression fails and agentgateway removes the field. Off by default; nothing is rendered then.
+`normalize_reasoning_effort: true` makes the gateway send Pinball's per-model `reasoning_effort` upstream. Pinball (`0.9.0` and later) answers a normalized word for the chosen model in its `/check` reply (for example Copilot rejects `none` and `minimal`, and haiku-4.5 rejects any value); the gateway copies it into the ext_authz metadata and every `pinball-*` model except OpenRouter ones sets `reasoning_effort` from it, next to the existing Copilot `messages` transformation. When Pinball sends none, the expression fails and agentgateway removes the field. Off by default; nothing is rendered then.
 
 ```yaml
 pinball:
