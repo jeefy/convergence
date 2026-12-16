@@ -13,7 +13,7 @@ import (
 )
 
 // Pinball is the optional `pinball:` block of models.yaml: overrides for
-// pinball's thresholds and scoring (pinball 0.9.0 schema). Unset keys keep
+// pinball's thresholds and scoring (pinball 0.10.0 schema). Unset keys keep
 // pinball's own defaults.
 type Pinball struct {
 	Models     PoolEntries `yaml:"models"`
@@ -115,6 +115,8 @@ var scoringDefaults = map[string]int{
 	"small_output_tokens": 512, "small_output": -1, "structured": -1,
 	// Context-size signal (pinball 0.7.5+): the *_tokens cutoffs are unset (signal off) by default.
 	"large_context_tokens": 0, "large_context": 1, "very_large_context_tokens": 0, "very_large_context": 2,
+	// Output cap below which a request is served on standard, not heavy (pinball 0.10.0+); 0 = off.
+	"heavy_min_output_tokens": 4096,
 }
 
 // ParsePinball extracts the `pinball:` block from models.yaml content.
@@ -186,7 +188,7 @@ func (r *Resolved) ApplyPinball(p *Pinball) error {
 	if big, ok := p.Scoring["very_large_context_tokens"]; ok && (!hasSmall || big <= small) {
 		return fmt.Errorf("models.yaml: pinball.scoring.very_large_context_tokens needs a smaller large_context_tokens")
 	}
-	for _, k := range []string{"max_heavy_keywords", "short_chars", "small_output_tokens"} {
+	for _, k := range []string{"max_heavy_keywords", "short_chars", "small_output_tokens", "heavy_min_output_tokens"} {
 		if eff(k) < 0 {
 			return fmt.Errorf("models.yaml: pinball.scoring.%s must not be negative", k)
 		}
