@@ -68,7 +68,7 @@ type Resolved struct {
 	Images []string
 }
 
-// Thresholds are pinball's score cutoffs (pinball 0.9.0 schema).
+// Thresholds are pinball's score cutoffs (pinball 0.10.0 schema).
 type Thresholds struct{ Standard, Heavy int }
 
 // Overrides represents models.yaml configuration.
