@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `convergence usage` reports Claude Code, Copilot, OpenCode, Hermes and Paseo activity alongside optional gateway aggregates. Text, JSON and standalone HTML reports keep overlapping sources separate. Optional Claude session budgets flag high request counts, agent fan-out and large inputs without interrupting work.
+
 ## [0.8.0] - 2026-12-16
 
 ### Changed

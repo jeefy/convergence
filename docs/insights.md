@@ -1,5 +1,46 @@
 # Insights, request log and optimizer
 
+## Usage dashboard
+
+`convergence usage` reads installed client stores for the last seven days. No running stack is required.
+
+```sh
+convergence usage --source claude --since 24h
+convergence usage --source claude --claude-max-requests 500 --claude-max-agents 20 --claude-max-input 100000
+convergence usage --since month --json
+convergence usage --since 7d --html > usage.html
+```
+
+The HTML is a standalone snapshot. Keep it private: it includes directory basenames, model names and caller labels, but not full paths, IDs, prompts, replies or task titles. Project labels are the working directory name, not a resolved repository. Worktrees can appear separately and equal basenames are grouped.
+
+Claude budgets are **report only**. Each optional limit shows the peak and number of sessions strictly above it in the selected window (`fanout.budgets` in JSON). Requests and agents count distinct nonempty IDs per session, including subagents. Input is the largest single message's input including cache reads and writes, not the sum across turns. Records without a session ID still count toward source totals but not budgets. Zero disables a limit. The example thresholds are illustrative; no agent is stopped or reconfigured.
+
+**Do not add sources together.** A Paseo launch can produce many client messages, which may also appear in gateway logs. Client records alone do not prove which network route was used. The report shows independent totals, not an invoice or a cross-source request count.
+
+| `--source` | Records and time attribution |
+|---|---|
+| `claude` | `~/.claude/projects/**/*.jsonl` including subagents. Latest usage per assistant message ID in the window. Distinct session, agent and request ID counts exclude missing IDs. |
+| `copilot` | `~/.copilot/session-store.db` usage events by creation time, deduplicated by event ID where available. |
+| `opencode` | `~/.local/share/opencode/opencode.db` assistant messages by creation time. |
+| `hermes` | `~/.hermes/state.db` API call totals for sessions **started** in the window, grouped by channel. These are whole-session counters. |
+| `paseo` | `~/.paseo/agents` launch records by creation time, including archived agents. No token accounting. |
+| `gateway` | Set `CONVERGENCE_USAGE_DSN` or pass `--db-dsn` to include agentgateway 1.8 Postgres chat and embedding requests by completion time, including failed attempts. Only aggregate metadata is queried. Use a read-only role. |
+
+The SQLite stores require `sqlite3` with JSON output and JSON functions on `PATH`. Paths respect `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `XDG_DATA_HOME`, `HERMES_HOME` and `PASEO_HOME`. Missing stores are listed as skipped; explicitly requested missing sources and unreadable stores are errors. Windows uses the Hermes client config home.
+
+**Optional Linux refresh:** the [user service](examples/usage/convergence-usage.service) and [daily timer](examples/usage/convergence-usage.timer) refresh a private seven-day `~/.local/state/convergence-usage/usage.html` snapshot (under `XDG_STATE_HOME` if set). The service ignores the gateway DSN and replaces the previous report only on success. Check `~/.local/bin/convergence usage --help` first and ensure `sqlite3` is on the user manager's `PATH`. From the repository root:
+
+```sh
+install -Dm644 -t ~/.config/systemd/user docs/examples/usage/convergence-usage.{service,timer}
+systemctl --user daemon-reload
+systemctl --user start convergence-usage.service
+systemctl --user enable --now convergence-usage.timer
+```
+
+Stop automatic refresh with `systemctl --user disable --now convergence-usage.timer`.
+
+`--since` accepts `1d`, `7d`, `30d`, `month` or a positive Go duration. Each window includes its start and excludes its end. Input includes cache reads and writes where reported. Subagent events are a subset of events, not distinct workers. Missing token or parent metadata contributes zero, not an estimate. Gateway rows use the caller header or listener group; model discovery is excluded.
+
 ## Insights
 
 `convergence insights` reads agentgateway's Postgres request log over a window (`--since 1d|7d|30d`, default `7d`) and reports:

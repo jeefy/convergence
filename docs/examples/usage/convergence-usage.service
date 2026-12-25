@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh private Convergence usage dashboard
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=convergence-usage
+StateDirectoryMode=0700
+WorkingDirectory=%S/convergence-usage
+UnsetEnvironment=CONVERGENCE_USAGE_DSN
+Nice=10
+ExecStart=/bin/sh -ec '"%h/.local/bin/convergence" usage --since 7d --html > usage.html.tmp && mv -f usage.html.tmp usage.html'
+ExecStopPost=/usr/bin/rm -f usage.html.tmp

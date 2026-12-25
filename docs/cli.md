@@ -15,6 +15,7 @@ Flags listed here are the common ones; `convergence <command> --help` is the ful
 | `logs [-f] [service]` | Logs for all services or one of `agentgateway`, `stand-in`, `pinball`, `copilot-api`. |
 | `models` / `models init` | Show the tier to upstream mapping / write a starter `~/.convergence/models.yaml`. |
 | `stats [--json] [--watch] [--interval N]` | Request counts, tokens, latency quantiles, tier decisions and redactions from Prometheus metrics. |
+| `usage [--source NAME] [--since 7d] [--json\|--html]` | Compare native client activity, agent launches and optional gateway usage. See [Usage dashboard](insights.md#usage-dashboard) for reporting-only Claude session budgets. |
 | `insights [--since 1d\|7d\|30d] [--coach] [--json]` | Usage, estimated cost and prompt patterns from agentgateway's request log; see [Insights](insights.md#insights). |
 | `config list` / `config <client> [--dry-run] [--gateway-url URL]` / `config <client> restore [--force]` | See [Client configuration](clients.md). |
 | `sandbox list` / `sandbox status [--json]` | Supported sandbox runtimes / status of the configured one. |
